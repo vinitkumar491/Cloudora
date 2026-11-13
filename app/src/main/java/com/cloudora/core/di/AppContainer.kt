@@ -3,6 +3,7 @@ package com.cloudora.core.di
 import android.content.Context
 import com.cloudora.core.security.GoogleAuthManager
 import com.cloudora.core.security.SecureTokenStorage
+import com.cloudora.core.security.TokenStorage
 import com.cloudora.data.local.CloudoraDatabase
 import com.cloudora.data.remote.GoogleDriveService
 import com.cloudora.data.remote.GoogleDriveServiceImpl
@@ -25,7 +26,7 @@ class AppContainer(val context: Context) {
         CloudoraDatabase.getInstance(context)
     }
 
-    val tokenStorage: SecureTokenStorage by lazy {
+    val tokenStorage: TokenStorage by lazy {
         SecureTokenStorage(context)
     }
 
@@ -80,7 +81,8 @@ class AppContainer(val context: Context) {
         VerifyBackupIntegrityUseCase(
             accountRepository = accountRepository,
             driveService = driveService,
-            tokenStorage = tokenStorage
+            tokenStorage = tokenStorage,
+            context = context
         )
     }
 

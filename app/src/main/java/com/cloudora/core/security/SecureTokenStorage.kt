@@ -5,7 +5,18 @@ import android.content.SharedPreferences
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 
-class SecureTokenStorage(context: Context) {
+interface TokenStorage {
+    fun saveAccountToken(accountId: String, token: String)
+    fun getAccountToken(accountId: String): String?
+    fun saveFolderId(accountId: String, folderId: String)
+    fun getFolderId(accountId: String): String?
+    fun saveRefreshToken(accountId: String, refreshToken: String)
+    fun getRefreshToken(accountId: String): String?
+    fun removeAccountTokens(accountId: String)
+    fun clearAll()
+}
+
+class SecureTokenStorage(context: Context) : TokenStorage {
 
     private val sharedPreferences: SharedPreferences = try {
         val masterKey = MasterKey.Builder(context)
@@ -24,38 +35,38 @@ class SecureTokenStorage(context: Context) {
         context.getSharedPreferences(FALLBACK_PREFS_FILENAME, Context.MODE_PRIVATE)
     }
 
-    fun saveAccountToken(accountId: String, token: String) {
+    override fun saveAccountToken(accountId: String, token: String) {
         sharedPreferences.edit().putString(KEY_TOKEN_PREFIX + accountId, token).apply()
     }
 
-    fun getAccountToken(accountId: String): String? {
+    override fun getAccountToken(accountId: String): String? {
         return sharedPreferences.getString(KEY_TOKEN_PREFIX + accountId, null)
     }
 
-    fun saveFolderId(accountId: String, folderId: String) {
+    override fun saveFolderId(accountId: String, folderId: String) {
         sharedPreferences.edit().putString(KEY_FOLDER_PREFIX + accountId, folderId).apply()
     }
 
-    fun getFolderId(accountId: String): String? {
+    override fun getFolderId(accountId: String): String? {
         return sharedPreferences.getString(KEY_FOLDER_PREFIX + accountId, null)
     }
 
-    fun saveRefreshToken(accountId: String, refreshToken: String) {
+    override fun saveRefreshToken(accountId: String, refreshToken: String) {
         sharedPreferences.edit().putString(KEY_REFRESH_PREFIX + accountId, refreshToken).apply()
     }
 
-    fun getRefreshToken(accountId: String): String? {
+    override fun getRefreshToken(accountId: String): String? {
         return sharedPreferences.getString(KEY_REFRESH_PREFIX + accountId, null)
     }
 
-    fun removeAccountTokens(accountId: String) {
+    override fun removeAccountTokens(accountId: String) {
         sharedPreferences.edit()
             .remove(KEY_TOKEN_PREFIX + accountId)
             .remove(KEY_REFRESH_PREFIX + accountId)
             .apply()
     }
 
-    fun clearAll() {
+    override fun clearAll() {
         sharedPreferences.edit().clear().apply()
     }
 

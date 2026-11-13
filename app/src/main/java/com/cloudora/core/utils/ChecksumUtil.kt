@@ -21,7 +21,26 @@ object ChecksumUtil {
     }
 
     fun calculateSha256(inputStream: InputStream): String {
-        val digest = MessageDigest.getInstance("SHA-256")
+        return calculateHash(inputStream, "SHA-256")
+    }
+
+    fun calculateMd5(context: Context, uri: Uri): String? {
+        return try {
+            context.contentResolver.openInputStream(uri)?.use { inputStream ->
+                calculateMd5(inputStream)
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed calculating MD5 for URI $uri", e)
+            null
+        }
+    }
+
+    fun calculateMd5(inputStream: InputStream): String {
+        return calculateHash(inputStream, "MD5")
+    }
+
+    private fun calculateHash(inputStream: InputStream, algorithm: String): String {
+        val digest = MessageDigest.getInstance(algorithm)
         val buffer = ByteArray(8192)
         var bytesRead: Int
         while (inputStream.read(buffer).also { bytesRead = it } != -1) {
@@ -37,8 +56,8 @@ object ChecksumUtil {
         return hexString.toString()
     }
 
-    fun verifyChecksum(localSha256: String?, remoteSha256: String?): Boolean {
-        if (localSha256.isNullOrBlank() || remoteSha256.isNullOrBlank()) return false
-        return localSha256.equals(remoteSha256, ignoreCase = true)
+    fun verifyChecksum(localChecksum: String?, remoteChecksum: String?): Boolean {
+        if (localChecksum.isNullOrBlank() || remoteChecksum.isNullOrBlank()) return false
+        return localChecksum.equals(remoteChecksum, ignoreCase = true)
     }
 }

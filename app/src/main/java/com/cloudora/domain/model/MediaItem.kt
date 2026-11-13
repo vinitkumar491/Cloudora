@@ -15,6 +15,7 @@ enum class BackupStatus {
 
 enum class VerificationStatus {
     UNVERIFIED,
+    PENDING,
     VERIFIED,
     FAILED
 }
@@ -30,7 +31,7 @@ data class MediaItem(
     val mimeType: String,
     val mediaType: MediaType = if (mimeType.startsWith("video/")) MediaType.VIDEO else MediaType.IMAGE,
     val fileSize: Long,
-    val sha256Checksum: String = "",
+    val sha256Checksum: String? = null,
     val driveAccountId: String? = null,
     val driveFileId: String? = null,
     val backupStatus: BackupStatus = BackupStatus.LOCAL_ONLY,

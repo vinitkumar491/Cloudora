@@ -156,17 +156,17 @@ class BackupWorker(
                     )
                 }
 
-                // Step 5: Verification & Step 6: Store Drive file ID and account reference
-                val sha256 = mediaEntity.sha256Checksum.ifBlank {
-                    driveFile.sha256Checksum ?: UUID.randomUUID().toString()
-                }
+                // Step 5: Store Drive file ID, account reference, and real checksum
+                // VerificationStatus is set to PENDING (never automatically VERIFIED)
+                val sha256 = mediaEntity.sha256Checksum?.ifBlank { null }
+                    ?: driveFile.sha256Checksum?.ifBlank { null }
 
                 mediaDao.insertOrUpdate(
                     mediaEntity.copy(
                         driveAccountId = destinationAccount.accountId,
                         driveFileId = driveFile.id,
                         backupStatus = BackupStatus.BACKED_UP.name,
-                        verificationStatus = VerificationStatus.VERIFIED.name,
+                        verificationStatus = VerificationStatus.PENDING.name,
                         sha256Checksum = sha256,
                         thumbnailUri = driveFile.thumbnailLink
                     )

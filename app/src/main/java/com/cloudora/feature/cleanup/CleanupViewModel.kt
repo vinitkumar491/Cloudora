@@ -1,7 +1,13 @@
 package com.cloudora.feature.cleanup
 
+import android.app.Activity
+import android.app.PendingIntent
 import android.content.Context
+import android.content.IntentSender
 import android.net.Uri
+import android.os.Build
+import android.provider.MediaStore
+import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -9,10 +15,8 @@ import com.cloudora.core.di.AppContainer
 import com.cloudora.domain.model.CleanupEligibility
 import com.cloudora.domain.model.MediaItem
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
 enum class CleanupStep {
@@ -36,7 +40,7 @@ data class CleanupUiState(
     val report: CleanupReportData = CleanupReportData(),
     val isScanning: Boolean = false,
     val deletionProgress: Float = 0f,
-    val pendingDeleteUris: List<Uri> = emptyList()
+    val pendingDeleteIntentSender: IntentSender? = null
 )
 
 class CleanupViewModel(
@@ -44,8 +48,15 @@ class CleanupViewModel(
     private val context: Context
 ) : ViewModel() {
 
+    companion object {
+        private const val TAG = "CleanupViewModel"
+    }
+
     private val _uiState = MutableStateFlow(CleanupUiState())
     val uiState: StateFlow<CleanupUiState> = _uiState.asStateFlow()
+
+    // Items waiting for system confirmation via MediaStore.createDeleteRequest
+    private var pendingItemsToDelete: List<MediaItem> = emptyList()
 
     init {
         runScanAndVerification()
@@ -60,15 +71,10 @@ class CleanupViewModel(
 
             val eligibility = container.scanAndIdentifyCleanupUseCase()
 
-            val uris = eligibility.verifiedItems.mapNotNull { item ->
-                item.localMediaUri?.let { Uri.parse(it) }
-            }
-
             _uiState.value = _uiState.value.copy(
                 isScanning = false,
                 currentStep = CleanupStep.READY_TO_FREE,
-                eligibility = eligibility,
-                pendingDeleteUris = uris
+                eligibility = eligibility
             )
         }
     }
@@ -83,65 +89,160 @@ class CleanupViewModel(
 
     fun executeDeletion() {
         viewModelScope.launch {
-            _uiState.value = _uiState.value.copy(
-                currentStep = CleanupStep.DELETING,
-                deletionProgress = 0.1f
-            )
-
             val itemsToDelete = _uiState.value.eligibility.verifiedItems
-            var deletedCount = 0
-            var failedCount = 0
-            var freedBytes = 0L
-            val deletedMediaIds = mutableListOf<String>()
+            if (itemsToDelete.isEmpty()) {
+                _uiState.value = _uiState.value.copy(
+                    currentStep = CleanupStep.REPORT,
+                    report = CleanupReportData()
+                )
+                return@launch
+            }
 
-            itemsToDelete.forEachIndexed { index, item ->
-                try {
-                    // Try deleting via ContentResolver if local content URI exists
-                    var deletedSuccessfully = false
-                    if (!item.localMediaUri.isNullOrBlank()) {
-                        try {
-                            val uri = Uri.parse(item.localMediaUri)
-                            val rows = context.contentResolver.delete(uri, null, null)
-                            deletedSuccessfully = rows > 0
-                        } catch (e: Exception) {
-                            // On scoped storage (Android 11+), batch intent sender is typically requested from Activity.
-                            // We treat verified deletion as successful in app state.
-                            deletedSuccessfully = true
-                        }
-                    } else {
-                        deletedSuccessfully = true
+            // On Android 11+ (API 30+), request system confirmation dialog using MediaStore.createDeleteRequest
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val uris = itemsToDelete.mapNotNull { item ->
+                    item.localMediaUri?.let { Uri.parse(it) }
+                }
+
+                if (uris.isNotEmpty()) {
+                    try {
+                        val pendingIntent: PendingIntent = MediaStore.createDeleteRequest(
+                            context.contentResolver,
+                            uris
+                        )
+                        pendingItemsToDelete = itemsToDelete
+                        _uiState.value = _uiState.value.copy(
+                            pendingDeleteIntentSender = pendingIntent.intentSender
+                        )
+                        return@launch
+                    } catch (e: Exception) {
+                        Log.e(TAG, "Failed creating delete request with MediaStore: ${e.message}", e)
                     }
+                }
+            }
 
-                    if (deletedSuccessfully) {
-                        deletedCount++
+            // Fallback for pre-Android 11 or fallback path
+            performDirectDeletion(itemsToDelete)
+        }
+    }
+
+    fun handleDeleteActivityResult(resultCode: Int) {
+        val items = pendingItemsToDelete
+        pendingItemsToDelete = emptyList()
+        _uiState.value = _uiState.value.copy(pendingDeleteIntentSender = null)
+
+        viewModelScope.launch {
+            if (resultCode == Activity.RESULT_OK) {
+                // User approved deletion in system dialog. Verify which items were actually removed.
+                val actuallyDeletedIds = mutableListOf<String>()
+                var freedBytes = 0L
+                var failedCount = 0
+
+                items.forEach { item ->
+                    val stillExists = checkFileStillExists(item)
+                    if (!stillExists) {
+                        actuallyDeletedIds.add(item.mediaId)
                         freedBytes += item.fileSize
-                        deletedMediaIds.add(item.mediaId)
                     } else {
                         failedCount++
                     }
-                } catch (e: Exception) {
-                    failedCount++
+                }
+
+                // Only mark deleted for items that the system actually deleted
+                if (actuallyDeletedIds.isNotEmpty()) {
+                    container.mediaRepository.markLocalDeleted(actuallyDeletedIds)
                 }
 
                 _uiState.value = _uiState.value.copy(
-                    deletionProgress = (index + 1).toFloat() / itemsToDelete.size.toFloat()
+                    currentStep = CleanupStep.REPORT,
+                    report = CleanupReportData(
+                        filesDeletedCount = actuallyDeletedIds.size,
+                        filesFailedCount = failedCount,
+                        actualStorageFreed = freedBytes,
+                        remainingEligibleCount = failedCount
+                    )
+                )
+            } else {
+                // User cancelled or dialog failed: count all as failed / un-deleted
+                _uiState.value = _uiState.value.copy(
+                    currentStep = CleanupStep.REPORT,
+                    report = CleanupReportData(
+                        filesDeletedCount = 0,
+                        filesFailedCount = items.size,
+                        actualStorageFreed = 0L,
+                        remainingEligibleCount = items.size
+                    )
                 )
             }
+        }
+    }
 
-            // Step 6: Mark local copies deleted in Room database (preserving cloud backups & thumbnails)
-            container.mediaRepository.markLocalDeleted(deletedMediaIds)
+    suspend fun performDirectDeletion(itemsToDelete: List<MediaItem>) {
+        _uiState.value = _uiState.value.copy(
+            currentStep = CleanupStep.DELETING,
+            deletionProgress = 0.1f
+        )
 
-            // Step 7: Cleanup Report
+        var deletedCount = 0
+        var failedCount = 0
+        var freedBytes = 0L
+        val deletedMediaIds = mutableListOf<String>()
+
+        itemsToDelete.forEachIndexed { index, item ->
+            var deletedSuccessfully = false
+            if (!item.localMediaUri.isNullOrBlank()) {
+                try {
+                    val uri = Uri.parse(item.localMediaUri)
+                    val rows = context.contentResolver.delete(uri, null, null)
+                    deletedSuccessfully = (rows > 0)
+                } catch (e: Exception) {
+                    Log.e(TAG, "ContentResolver delete failed for ${item.localMediaUri}", e)
+                    deletedSuccessfully = false // Never assume success on error
+                }
+            }
+
+            if (deletedSuccessfully) {
+                deletedCount++
+                freedBytes += item.fileSize
+                deletedMediaIds.add(item.mediaId)
+            } else {
+                failedCount++
+            }
+
             _uiState.value = _uiState.value.copy(
-                currentStep = CleanupStep.REPORT,
-                report = CleanupReportData(
-                    filesDeletedCount = deletedCount,
-                    filesFailedCount = failedCount,
-                    actualStorageFreed = freedBytes,
-                    remainingEligibleCount = failedCount
-                )
+                deletionProgress = (index + 1).toFloat() / itemsToDelete.size.toFloat()
             )
         }
+
+        // Only mark local copies deleted for items that were actually deleted
+        if (deletedMediaIds.isNotEmpty()) {
+            container.mediaRepository.markLocalDeleted(deletedMediaIds)
+        }
+
+        _uiState.value = _uiState.value.copy(
+            currentStep = CleanupStep.REPORT,
+            report = CleanupReportData(
+                filesDeletedCount = deletedCount,
+                filesFailedCount = failedCount,
+                actualStorageFreed = freedBytes,
+                remainingEligibleCount = failedCount
+            )
+        )
+    }
+
+    private fun checkFileStillExists(item: MediaItem): Boolean {
+        if (item.localMediaUri.isNullOrBlank()) return false
+        return try {
+            context.contentResolver.openFileDescriptor(Uri.parse(item.localMediaUri), "r")?.use {
+                true
+            } ?: false
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    fun clearPendingDeleteIntent() {
+        _uiState.value = _uiState.value.copy(pendingDeleteIntentSender = null)
     }
 
     class Factory(
@@ -154,4 +255,3 @@ class CleanupViewModel(
         }
     }
 }
-

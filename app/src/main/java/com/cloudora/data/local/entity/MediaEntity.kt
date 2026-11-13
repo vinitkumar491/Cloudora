@@ -14,7 +14,7 @@ data class MediaEntity(
     val fileName: String,
     val mimeType: String,
     val fileSize: Long,
-    val sha256Checksum: String = "",
+    val sha256Checksum: String? = null,
     val driveAccountId: String? = null,
     val driveFileId: String? = null,
     val backupStatus: String = BackupStatus.LOCAL_ONLY.name,

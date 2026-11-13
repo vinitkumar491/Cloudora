@@ -3,7 +3,7 @@ package com.cloudora.data.repository
 import android.util.Log
 import com.cloudora.core.security.AuthAuthorizeOutcome
 import com.cloudora.core.security.GoogleAuthManager
-import com.cloudora.core.security.SecureTokenStorage
+import com.cloudora.core.security.TokenStorage
 import com.cloudora.data.local.dao.AccountDao
 import com.cloudora.data.local.entity.AccountEntity
 import com.cloudora.data.remote.GoogleDriveService
@@ -18,7 +18,7 @@ import kotlinx.coroutines.withContext
 class AccountRepositoryImpl(
     private val accountDao: AccountDao,
     private val driveService: GoogleDriveService,
-    private val tokenStorage: SecureTokenStorage,
+    private val tokenStorage: TokenStorage,
     private val googleAuthManager: GoogleAuthManager
 ) : AccountRepository {
 

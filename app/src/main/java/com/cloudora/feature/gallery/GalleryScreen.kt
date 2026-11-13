@@ -841,7 +841,7 @@ private fun MediaDetailsSheet(
                 if (!item.driveFileId.isNullOrBlank()) {
                     DetailRow(label = "Drive File ID", value = item.driveFileId.take(16) + "...")
                 }
-                if (item.sha256Checksum.isNotBlank()) {
+                if (!item.sha256Checksum.isNullOrBlank()) {
                     DetailRow(label = "SHA-256 Checksum", value = item.sha256Checksum.take(16) + "...")
                 }
             }

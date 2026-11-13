@@ -89,14 +89,19 @@ class MediaRepositoryImpl(
                 val dateSec = cursor.getLong(dateCol)
                 val contentUri = ContentUris.withAppendedId(imageUri, id)
 
+                // Skip corrupted or 0-byte files
+                if (size <= 0) {
+                    continue
+                }
+
                 val existing = mediaDao.getMediaByLocalUri(contentUri.toString())
                 if (existing == null) {
-                    val checksum = ChecksumUtil.calculateSha256(context, contentUri) ?: UUID.randomUUID().toString()
+                    val checksum = ChecksumUtil.calculateSha256(context, contentUri)
                     val newItem = MediaItem(
                         mediaId = "local_img_$id",
                         fileName = name,
                         mimeType = mime,
-                        fileSize = size.coerceAtLeast(1024L),
+                        fileSize = size,
                         sha256Checksum = checksum,
                         localMediaUri = contentUri.toString(),
                         createdAt = if (dateSec > 0) dateSec * 1000L else System.currentTimeMillis()
@@ -141,14 +146,19 @@ class MediaRepositoryImpl(
                 val dateSec = cursor.getLong(dateCol)
                 val contentUri = ContentUris.withAppendedId(videoUri, id)
 
+                // Skip corrupted or 0-byte files
+                if (size <= 0) {
+                    continue
+                }
+
                 val existing = mediaDao.getMediaByLocalUri(contentUri.toString())
                 if (existing == null) {
-                    val checksum = ChecksumUtil.calculateSha256(context, contentUri) ?: UUID.randomUUID().toString()
+                    val checksum = ChecksumUtil.calculateSha256(context, contentUri)
                     val newItem = MediaItem(
                         mediaId = "local_vid_$id",
                         fileName = name,
                         mimeType = mime,
-                        fileSize = size.coerceAtLeast(2048L),
+                        fileSize = size,
                         sha256Checksum = checksum,
                         localMediaUri = contentUri.toString(),
                         createdAt = if (dateSec > 0) dateSec * 1000L else System.currentTimeMillis()
