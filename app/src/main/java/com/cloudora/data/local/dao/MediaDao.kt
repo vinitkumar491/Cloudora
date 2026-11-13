@@ -1,0 +1,77 @@
+package com.cloudora.data.local.dao
+
+import androidx.room.Dao
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.Query
+import androidx.room.Update
+import com.cloudora.data.local.entity.MediaEntity
+import kotlinx.coroutines.flow.Flow
+
+@Dao
+interface MediaDao {
+    @Query("SELECT * FROM media ORDER BY createdAt DESC")
+    fun getAllMediaFlow(): Flow<List<MediaEntity>>
+
+    @Query("SELECT * FROM media ORDER BY createdAt DESC")
+    suspend fun getAllMedia(): List<MediaEntity>
+
+    @Query("SELECT * FROM media ORDER BY createdAt DESC LIMIT :limit")
+    fun getRecentMediaFlow(limit: Int): Flow<List<MediaEntity>>
+
+    @Query("SELECT * FROM media WHERE mediaId = :mediaId LIMIT 1")
+    suspend fun getMediaById(mediaId: String): MediaEntity?
+
+    @Query("SELECT * FROM media WHERE sha256Checksum = :checksum LIMIT 1")
+    suspend fun getMediaByChecksum(checksum: String): MediaEntity?
+
+    @Query("SELECT * FROM media WHERE localMediaUri = :uri LIMIT 1")
+    suspend fun getMediaByLocalUri(uri: String): MediaEntity?
+
+    @Query("""
+        SELECT * FROM media 
+        WHERE localDeletionStatus = 'EXISTS' 
+        AND backupStatus = 'BACKED_UP' 
+        AND verificationStatus = 'VERIFIED'
+        AND driveFileId IS NOT NULL
+        ORDER BY fileSize DESC
+    """)
+    fun getEligibleForCleanupFlow(): Flow<List<MediaEntity>>
+
+    @Query("""
+        SELECT * FROM media 
+        WHERE localDeletionStatus = 'EXISTS' 
+        AND backupStatus = 'BACKED_UP' 
+        AND verificationStatus = 'VERIFIED'
+        AND driveFileId IS NOT NULL
+    """)
+    suspend fun getEligibleForCleanup(): List<MediaEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertOrUpdate(media: MediaEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(mediaList: List<MediaEntity>)
+
+    @Update
+    suspend fun update(media: MediaEntity)
+
+    @Query("UPDATE media SET localDeletionStatus = 'DELETED' WHERE mediaId = :mediaId")
+    suspend fun markLocalDeleted(mediaId: String)
+
+    @Query("UPDATE media SET localDeletionStatus = 'DELETED' WHERE mediaId IN (:mediaIds)")
+    suspend fun markMultipleLocalDeleted(mediaIds: List<String>)
+
+    @Query("UPDATE media SET backupStatus = :backupStatus, verificationStatus = :verificationStatus, driveAccountId = :accountId, driveFileId = :driveFileId WHERE mediaId = :mediaId")
+    suspend fun updateBackupSuccess(
+        mediaId: String,
+        accountId: String,
+        driveFileId: String,
+        backupStatus: String = "BACKED_UP",
+        verificationStatus: String = "VERIFIED"
+    )
+
+    @Query("DELETE FROM media WHERE mediaId = :mediaId")
+    suspend fun deleteById(mediaId: String)
+}
+
