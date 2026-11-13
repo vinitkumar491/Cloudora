@@ -14,12 +14,14 @@ import java.util.concurrent.TimeUnit
 
 interface GoogleDriveService {
     suspend fun getAbout(authToken: String): DriveAboutResponse
+    suspend fun getOrCreateFolder(authToken: String, folderName: String): String
     suspend fun uploadFile(
         authToken: String,
         name: String,
         mimeType: String,
         contentStream: InputStream,
         contentLength: Long,
+        parentFolderId: String? = null,
         onProgress: (Int) -> Unit = {}
     ): DriveFile
     suspend fun getFileMetadata(authToken: String, fileId: String): DriveFile?
@@ -69,12 +71,83 @@ class GoogleDriveServiceImpl(
         }
     }
 
+    private val folderCache = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    override suspend fun getOrCreateFolder(authToken: String, folderName: String): String = withContext(Dispatchers.IO) {
+        if (authToken.isBlank()) {
+            throw IllegalArgumentException("Auth token cannot be blank for folder operations")
+        }
+
+        val cacheKey = "${authToken.hashCode()}_$folderName"
+        folderCache[cacheKey]?.let { return@withContext it }
+
+        try {
+            // Search if folder already exists
+            val encodedQuery = java.net.URLEncoder.encode(
+                "name = '$folderName' and mimeType = 'application/vnd.google-apps.folder' and trashed = false",
+                "UTF-8"
+            )
+            val searchRequest = Request.Builder()
+                .url("https://www.googleapis.com/drive/v3/files?q=$encodedQuery&fields=files(id,name)&spaces=drive")
+                .header("Authorization", "Bearer $authToken")
+                .get()
+                .build()
+
+            val existingFolderId = client.newCall(searchRequest).execute().use { response ->
+                if (response.isSuccessful) {
+                    val body = response.body?.string()
+                    val listResponse = gson.fromJson(body, DriveFileListResponse::class.java)
+                    listResponse?.files?.firstOrNull()?.id
+                } else {
+                    null
+                }
+            }
+
+            if (existingFolderId != null) {
+                folderCache[cacheKey] = existingFolderId
+                return@withContext existingFolderId
+            }
+
+            // Create new folder
+            val folderMetadata = mapOf(
+                "name" to folderName,
+                "mimeType" to "application/vnd.google-apps.folder"
+            )
+            val requestBody = gson.toJson(folderMetadata)
+                .toRequestBody("application/json; charset=UTF-8".toMediaTypeOrNull())
+
+            val createRequest = Request.Builder()
+                .url("https://www.googleapis.com/drive/v3/files?fields=id,name")
+                .header("Authorization", "Bearer $authToken")
+                .post(requestBody)
+                .build()
+
+            val createdFolderId = client.newCall(createRequest).execute().use { response ->
+                if (!response.isSuccessful) {
+                    val errorMsg = "Drive create folder failed: ${response.code} - ${response.message}"
+                    Log.e(TAG, errorMsg)
+                    throw IllegalStateException(errorMsg)
+                }
+                val body = response.body?.string() ?: throw IllegalStateException("Empty response from folder creation")
+                val createdFile = gson.fromJson(body, DriveFile::class.java)
+                createdFile?.id ?: throw IllegalStateException("Failed to parse created folder response")
+            }
+
+            folderCache[cacheKey] = createdFolderId
+            createdFolderId
+        } catch (e: Exception) {
+            Log.e(TAG, "Error getting or creating folder $folderName: ${e.message}", e)
+            throw e
+        }
+    }
+
     override suspend fun uploadFile(
         authToken: String,
         name: String,
         mimeType: String,
         contentStream: InputStream,
         contentLength: Long,
+        parentFolderId: String?,
         onProgress: (Int) -> Unit
     ): DriveFile = withContext(Dispatchers.IO) {
         if (authToken.isBlank()) {
@@ -84,7 +157,11 @@ class GoogleDriveServiceImpl(
         }
 
         try {
-            val metadataJson = gson.toJson(mapOf("name" to name, "mimeType" to mimeType))
+            val metadataMap = mutableMapOf<String, Any>("name" to name, "mimeType" to mimeType)
+            if (!parentFolderId.isNullOrBlank()) {
+                metadataMap["parents"] = listOf(parentFolderId)
+            }
+            val metadataJson = gson.toJson(metadataMap)
             val bytes = contentStream.readBytes()
 
             val requestBody = MultipartBody.Builder()

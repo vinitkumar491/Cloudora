@@ -127,6 +127,13 @@ class BackupWorker(
                     continue
                 }
 
+                val cloudoraFolderId = try {
+                    driveService.getOrCreateFolder(freshToken, "Cloudora")
+                } catch (e: Exception) {
+                    Log.w(TAG, "Could not get/create Cloudora folder, uploading to root: ${e.message}")
+                    null
+                }
+
                 val driveFile = inputStream.use { stream ->
                     driveService.uploadFile(
                         authToken = freshToken,
@@ -134,6 +141,7 @@ class BackupWorker(
                         mimeType = mediaEntity.mimeType,
                         contentStream = stream,
                         contentLength = mediaEntity.fileSize,
+                        parentFolderId = cloudoraFolderId,
                         onProgress = { percent ->
                             // Live progress
                         }

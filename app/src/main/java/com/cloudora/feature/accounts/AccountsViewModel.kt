@@ -129,8 +129,10 @@ class AccountsViewModel(
         val email = pendingEmailForAuth
         _resolutionPendingIntent.value = null
 
+        Log.d(TAG, "handleAuthorizationResult: resultCode=$resultCode, data=$data, dataExtras=${data?.extras?.keySet()?.map { "$it=${data.extras?.get(it)}" }}")
+
         if (resultCode != Activity.RESULT_OK || data == null) {
-            _errorMessage.value = "Google Drive authorization was not granted."
+            _errorMessage.value = "Google Drive authorization was not granted (resultCode=$resultCode)."
             pendingEmailForAuth = null
             _isConnecting.value = false
             return
