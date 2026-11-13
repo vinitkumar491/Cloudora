@@ -2,26 +2,31 @@ package com.cloudora.core.security
 
 import android.accounts.Account
 import android.accounts.AccountManager
+import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
-import android.os.Build
-import com.google.android.gms.auth.GoogleAuthUtil
-import com.google.android.gms.auth.UserRecoverableAuthException
-import com.google.android.gms.auth.api.signin.GoogleSignIn
-import com.google.android.gms.auth.api.signin.GoogleSignInAccount
-import com.google.android.gms.auth.api.signin.GoogleSignInOptions
-import com.google.android.gms.common.api.ApiException
+import android.util.Log
+import com.google.android.gms.auth.api.identity.AuthorizationRequest
+import com.google.android.gms.auth.api.identity.Identity
 import com.google.android.gms.common.api.Scope
-import com.google.android.gms.tasks.Task
+import com.google.android.gms.tasks.Tasks
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
+sealed class AuthAuthorizeOutcome {
+    data class Success(val accessToken: String) : AuthAuthorizeOutcome()
+    data class NeedsResolution(val pendingIntent: PendingIntent) : AuthAuthorizeOutcome()
+    data class Error(val message: String) : AuthAuthorizeOutcome()
+}
+
 class GoogleAuthManager(private val context: Context) {
 
-    private val driveScope = "oauth2:https://www.googleapis.com/auth/drive.file"
+    companion object {
+        private const val TAG = "GoogleAuthManager"
+        const val DRIVE_FILE_SCOPE = "https://www.googleapis.com/auth/drive.file"
+    }
 
     fun getChooseAccountIntent(): Intent {
-        // Use system AccountManager chooser which always returns real device Google accounts without requiring SHA-1 registration
         return AccountManager.newChooseAccountIntent(
             null,
             null,
@@ -35,31 +40,56 @@ class GoogleAuthManager(private val context: Context) {
 
     fun parseSelectedEmail(data: Intent?): String? {
         if (data == null) return null
+        return data.getStringExtra(AccountManager.KEY_ACCOUNT_NAME)
+    }
 
-        // 1. First check AccountManager return
-        val accountName = data.getStringExtra(AccountManager.KEY_ACCOUNT_NAME)
-        if (!accountName.isNullOrBlank()) {
-            return accountName
-        }
+    suspend fun authorizeAccount(email: String): AuthAuthorizeOutcome = withContext(Dispatchers.IO) {
+        try {
+            val account = Account(email, "com.google")
+            val request = AuthorizationRequest.builder()
+                .setAccount(account)
+                .setRequestedScopes(listOf(Scope(DRIVE_FILE_SCOPE)))
+                .build()
 
-        // 2. Fallback check for GoogleSignIn
-        return try {
-            val task: Task<GoogleSignInAccount> = GoogleSignIn.getSignedInAccountFromIntent(data)
-            task.getResult(ApiException::class.java)?.email
+            val authClient = Identity.getAuthorizationClient(context)
+            val authResult = Tasks.await(authClient.authorize(request))
+
+            if (authResult.hasResolution()) {
+                val pendingIntent = authResult.pendingIntent
+                if (pendingIntent != null) {
+                    AuthAuthorizeOutcome.NeedsResolution(pendingIntent)
+                } else {
+                    val msg = "Authorization requires resolution but pending intent is missing"
+                    Log.e(TAG, msg)
+                    AuthAuthorizeOutcome.Error(msg)
+                }
+            } else {
+                val token = authResult.accessToken
+                if (!token.isNullOrBlank()) {
+                    AuthAuthorizeOutcome.Success(token)
+                } else {
+                    val msg = "No access token returned from authorization for $email"
+                    Log.e(TAG, msg)
+                    AuthAuthorizeOutcome.Error(msg)
+                }
+            }
         } catch (e: Exception) {
-            null
+            val msg = e.localizedMessage ?: "Authorization failed"
+            Log.e(TAG, "Authorization error for $email: $msg", e)
+            AuthAuthorizeOutcome.Error(msg)
         }
     }
 
-    suspend fun fetchOAuthToken(email: String): String? = withContext(Dispatchers.IO) {
-        try {
-            val account = Account(email, "com.google")
-            GoogleAuthUtil.getToken(context, account, driveScope)
-        } catch (e: UserRecoverableAuthException) {
-            e.printStackTrace()
-            null
+    fun getAuthorizationResultFromIntent(intent: Intent): String? {
+        return try {
+            val authResult = Identity.getAuthorizationClient(context).getAuthorizationResultFromIntent(intent)
+            val token = authResult.accessToken
+            if (token.isNullOrBlank()) {
+                Log.e(TAG, "getAuthorizationResultFromIntent: accessToken is null or empty")
+            }
+            token
         } catch (e: Exception) {
-            e.printStackTrace()
+            Log.e(TAG, "Failed to extract authorization result from intent", e)
             null
         }
     }

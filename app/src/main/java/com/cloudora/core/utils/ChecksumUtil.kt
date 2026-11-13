@@ -2,17 +2,20 @@ package com.cloudora.core.utils
 
 import android.content.Context
 import android.net.Uri
+import android.util.Log
 import java.io.InputStream
 import java.security.MessageDigest
 
 object ChecksumUtil {
+    private const val TAG = "ChecksumUtil"
+
     fun calculateSha256(context: Context, uri: Uri): String? {
         return try {
             context.contentResolver.openInputStream(uri)?.use { inputStream ->
                 calculateSha256(inputStream)
             }
         } catch (e: Exception) {
-            e.printStackTrace()
+            Log.e(TAG, "Failed calculating SHA-256 for URI $uri", e)
             null
         }
     }
@@ -39,4 +42,3 @@ object ChecksumUtil {
         return localSha256.equals(remoteSha256, ignoreCase = true)
     }
 }
-

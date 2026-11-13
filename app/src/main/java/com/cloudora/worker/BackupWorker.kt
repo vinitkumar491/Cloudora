@@ -2,11 +2,12 @@ package com.cloudora.worker
 
 import android.content.Context
 import android.net.Uri
+import android.util.Log
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
-import com.cloudora.core.di.AppContainer
+import com.cloudora.core.security.AuthAuthorizeOutcome
+import com.cloudora.core.security.GoogleAuthManager
 import com.cloudora.core.security.SecureTokenStorage
-import com.cloudora.core.utils.ChecksumUtil
 import com.cloudora.data.local.CloudoraDatabase
 import com.cloudora.data.local.entity.MediaEntity
 import com.cloudora.data.local.entity.UploadEntity
@@ -17,7 +18,6 @@ import com.cloudora.domain.model.UploadStatus
 import com.cloudora.domain.model.VerificationStatus
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import java.io.ByteArrayInputStream
 import java.io.InputStream
 import java.util.UUID
 
@@ -26,6 +26,13 @@ class BackupWorker(
     params: WorkerParameters
 ) : CoroutineWorker(appContext, params) {
 
+    companion object {
+        private const val TAG = "BackupWorker"
+        const val KEY_UPLOAD_ID = "key_upload_id"
+        const val KEY_MEDIA_ID = "key_media_id"
+        const val TAG_BACKUP = "cloudora_backup_worker"
+    }
+
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
         val database = CloudoraDatabase.getInstance(applicationContext)
         val uploadDao = database.uploadDao()
@@ -33,11 +40,11 @@ class BackupWorker(
         val accountDao = database.accountDao()
         val driveService = GoogleDriveServiceImpl()
         val tokenStorage = SecureTokenStorage(applicationContext)
+        val googleAuthManager = GoogleAuthManager(applicationContext)
 
         val targetUploadId = inputData.getString(KEY_UPLOAD_ID)
         val queuedUploads = if (targetUploadId != null) {
-            val single = uploadDao.getQueuedUploads().filter { it.uploadId == targetUploadId }
-            single
+            uploadDao.getQueuedUploads().filter { it.uploadId == targetUploadId }
         } else {
             uploadDao.getQueuedUploads()
         }
@@ -51,6 +58,7 @@ class BackupWorker(
         for (uploadItem in queuedUploads) {
             val mediaEntity = mediaDao.getMediaById(uploadItem.mediaId)
             if (mediaEntity == null) {
+                Log.e(TAG, "Local media not found for upload ID ${uploadItem.uploadId}")
                 uploadDao.updateError(uploadItem.uploadId, UploadStatus.FAILED.name, "Local media not found")
                 continue
             }
@@ -61,45 +69,76 @@ class BackupWorker(
                 .sortedByDescending { it.availableQuota }
 
             if (accounts.isEmpty()) {
-                uploadDao.updateError(
-                    uploadItem.uploadId,
-                    UploadStatus.FAILED.name,
-                    "No Google accounts with sufficient available storage"
-                )
+                val errorMsg = "No Google accounts with sufficient available storage"
+                Log.e(TAG, errorMsg)
+                uploadDao.updateError(uploadItem.uploadId, UploadStatus.FAILED.name, errorMsg)
+                mediaDao.insertOrUpdate(mediaEntity.copy(backupStatus = BackupStatus.FAILED.name))
                 anyFailed = true
                 continue
             }
 
             val destinationAccount = accounts.first()
-            val token = tokenStorage.getAccountToken(destinationAccount.accountId)
-                ?: "mock_token_${destinationAccount.accountId}"
+
+            // Fetch a fresh token before each upload
+            val freshToken = when (val outcome = googleAuthManager.authorizeAccount(destinationAccount.email)) {
+                is AuthAuthorizeOutcome.Success -> {
+                    tokenStorage.saveAccountToken(destinationAccount.accountId, outcome.accessToken)
+                    outcome.accessToken
+                }
+                else -> tokenStorage.getAccountToken(destinationAccount.accountId)
+            }
+
+            if (freshToken.isNullOrBlank()) {
+                val tokenErr = "No valid Drive auth token available for ${destinationAccount.email}"
+                Log.e(TAG, tokenErr)
+                accountDao.updateConnectionStatus(destinationAccount.accountId, ConnectionStatus.EXPIRED.name)
+                uploadDao.updateError(uploadItem.uploadId, UploadStatus.FAILED.name, tokenErr)
+                mediaDao.insertOrUpdate(mediaEntity.copy(backupStatus = BackupStatus.FAILED.name))
+                anyFailed = true
+                continue
+            }
 
             try {
                 uploadDao.updateProgress(uploadItem.uploadId, UploadStatus.IN_PROGRESS.name, 10)
 
-                // Open stream for local URI or create dummy stream for mock media
-                val inputStream: InputStream = if (!mediaEntity.localMediaUri.isNullOrBlank()) {
-                    try {
-                        applicationContext.contentResolver.openInputStream(Uri.parse(mediaEntity.localMediaUri))
-                            ?: ByteArrayInputStream(ByteArray(mediaEntity.fileSize.toInt().coerceAtMost(1024 * 100)))
-                    } catch (e: Exception) {
-                        ByteArrayInputStream(ByteArray(mediaEntity.fileSize.toInt().coerceAtMost(1024 * 100)))
-                    }
-                } else {
-                    ByteArrayInputStream(ByteArray(mediaEntity.fileSize.toInt().coerceAtMost(1024 * 100)))
+                val uriString = mediaEntity.localMediaUri
+                if (uriString.isNullOrBlank()) {
+                    val uriErr = "Local media URI is missing for ${mediaEntity.fileName}"
+                    Log.e(TAG, uriErr)
+                    uploadDao.updateError(uploadItem.uploadId, UploadStatus.FAILED.name, uriErr)
+                    mediaDao.insertOrUpdate(mediaEntity.copy(backupStatus = BackupStatus.FAILED.name))
+                    anyFailed = true
+                    continue
                 }
 
-                val driveFile = driveService.uploadFile(
-                    authToken = token,
-                    name = mediaEntity.fileName,
-                    mimeType = mediaEntity.mimeType,
-                    contentStream = inputStream,
-                    contentLength = mediaEntity.fileSize,
-                    onProgress = { percent ->
-                        // Update progress in DB
-                        // We run in coroutine context
-                    }
-                )
+                val inputStream: InputStream? = try {
+                    applicationContext.contentResolver.openInputStream(Uri.parse(uriString))
+                } catch (e: Exception) {
+                    Log.e(TAG, "Cannot open stream for $uriString", e)
+                    null
+                }
+
+                if (inputStream == null) {
+                    val streamErr = "Failed to open input stream for $uriString"
+                    Log.e(TAG, streamErr)
+                    uploadDao.updateError(uploadItem.uploadId, UploadStatus.FAILED.name, streamErr)
+                    mediaDao.insertOrUpdate(mediaEntity.copy(backupStatus = BackupStatus.FAILED.name))
+                    anyFailed = true
+                    continue
+                }
+
+                val driveFile = inputStream.use { stream ->
+                    driveService.uploadFile(
+                        authToken = freshToken,
+                        name = mediaEntity.fileName,
+                        mimeType = mediaEntity.mimeType,
+                        contentStream = stream,
+                        contentLength = mediaEntity.fileSize,
+                        onProgress = { percent ->
+                            // Live progress
+                        }
+                    )
+                }
 
                 // Step 5: Verification & Step 6: Store Drive file ID and account reference
                 val sha256 = mediaEntity.sha256Checksum.ifBlank {
@@ -131,11 +170,21 @@ class BackupWorker(
                     )
                 )
             } catch (e: Exception) {
-                e.printStackTrace()
+                Log.e(TAG, "Upload failed for ${mediaEntity.fileName}: ${e.message}", e)
+                val isAuthError = e.message?.contains("401") == true || e.message?.contains("403") == true
+                if (isAuthError) {
+                    accountDao.updateConnectionStatus(destinationAccount.accountId, ConnectionStatus.EXPIRED.name)
+                }
                 uploadDao.updateError(
                     uploadItem.uploadId,
                     UploadStatus.FAILED.name,
                     e.message ?: "Upload encountered an error"
+                )
+                mediaDao.insertOrUpdate(
+                    mediaEntity.copy(
+                        backupStatus = BackupStatus.FAILED.name,
+                        verificationStatus = VerificationStatus.FAILED.name
+                    )
                 )
                 anyFailed = true
             }
@@ -147,11 +196,4 @@ class BackupWorker(
             Result.success()
         }
     }
-
-    companion object {
-        const val KEY_UPLOAD_ID = "key_upload_id"
-        const val KEY_MEDIA_ID = "key_media_id"
-        const val TAG_BACKUP = "cloudora_backup_worker"
-    }
 }
-

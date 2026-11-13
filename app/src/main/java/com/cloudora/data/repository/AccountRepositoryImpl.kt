@@ -1,5 +1,8 @@
 package com.cloudora.data.repository
 
+import android.util.Log
+import com.cloudora.core.security.AuthAuthorizeOutcome
+import com.cloudora.core.security.GoogleAuthManager
 import com.cloudora.core.security.SecureTokenStorage
 import com.cloudora.data.local.dao.AccountDao
 import com.cloudora.data.local.entity.AccountEntity
@@ -15,8 +18,13 @@ import kotlinx.coroutines.withContext
 class AccountRepositoryImpl(
     private val accountDao: AccountDao,
     private val driveService: GoogleDriveService,
-    private val tokenStorage: SecureTokenStorage
+    private val tokenStorage: SecureTokenStorage,
+    private val googleAuthManager: GoogleAuthManager
 ) : AccountRepository {
+
+    companion object {
+        private const val TAG = "AccountRepository"
+    }
 
     override fun getAccountsFlow(): Flow<List<GoogleAccount>> {
         return accountDao.getAllAccountsFlow().map { list ->
@@ -42,6 +50,11 @@ class AccountRepositoryImpl(
             return@withContext false
         }
 
+        if (authToken.isBlank()) {
+            Log.e(TAG, "Cannot add account ${account.email} without a valid auth token")
+            return@withContext false
+        }
+
         tokenStorage.saveAccountToken(account.accountId, authToken)
 
         var totalQuota = account.totalQuota
@@ -58,7 +71,9 @@ class AccountRepositoryImpl(
                 displayName = about.user.displayName
             }
         } catch (e: Exception) {
-            e.printStackTrace()
+            Log.e(TAG, "Failed initial Drive quota verification for ${account.email}", e)
+            tokenStorage.removeAccountTokens(account.accountId)
+            return@withContext false
         }
 
         val entity = AccountEntity(
@@ -85,9 +100,25 @@ class AccountRepositoryImpl(
     }
 
     override suspend fun syncAccountQuota(accountId: String): GoogleAccount? = withContext(Dispatchers.IO) {
-        val token = tokenStorage.getAccountToken(accountId) ?: "token_$accountId"
+        val account = accountDao.getAccountById(accountId) ?: return@withContext null
+
+        // Fetch fresh token before each sync
+        val freshToken = when (val outcome = googleAuthManager.authorizeAccount(account.email)) {
+            is AuthAuthorizeOutcome.Success -> {
+                tokenStorage.saveAccountToken(accountId, outcome.accessToken)
+                outcome.accessToken
+            }
+            else -> tokenStorage.getAccountToken(accountId)
+        }
+
+        if (freshToken.isNullOrBlank()) {
+            Log.e(TAG, "No valid auth token available for ${account.email}, marking EXPIRED")
+            accountDao.updateConnectionStatus(accountId, ConnectionStatus.EXPIRED.name)
+            return@withContext accountDao.getAccountById(accountId)?.toDomain()
+        }
+
         return@withContext try {
-            val about = driveService.getAbout(token)
+            val about = driveService.getAbout(freshToken)
             accountDao.updateQuota(
                 accountId = accountId,
                 used = about.storageQuota.usageBytes,
@@ -97,7 +128,13 @@ class AccountRepositoryImpl(
             accountDao.updateConnectionStatus(accountId, ConnectionStatus.CONNECTED.name)
             accountDao.getAccountById(accountId)?.toDomain()
         } catch (e: Exception) {
-            accountDao.updateConnectionStatus(accountId, ConnectionStatus.CONNECTED.name)
+            Log.e(TAG, "Error syncing quota for ${account.email}: ${e.message}", e)
+            val isAuthError = e.message?.contains("401") == true || e.message?.contains("403") == true
+            if (isAuthError) {
+                accountDao.updateConnectionStatus(accountId, ConnectionStatus.EXPIRED.name)
+            } else {
+                accountDao.updateConnectionStatus(accountId, ConnectionStatus.ERROR.name)
+            }
             accountDao.getAccountById(accountId)?.toDomain()
         }
     }

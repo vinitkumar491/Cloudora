@@ -1,8 +1,8 @@
 package com.cloudora.data.remote
 
+import android.util.Log
 import com.google.gson.Gson
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.MultipartBody
@@ -10,7 +10,6 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.InputStream
-import java.util.UUID
 import java.util.concurrent.TimeUnit
 
 interface GoogleDriveService {
@@ -36,9 +35,15 @@ class GoogleDriveServiceImpl(
     private val gson: Gson = Gson()
 ) : GoogleDriveService {
 
+    companion object {
+        private const val TAG = "GoogleDriveService"
+    }
+
     override suspend fun getAbout(authToken: String): DriveAboutResponse = withContext(Dispatchers.IO) {
-        if (authToken.isBlank() || authToken.startsWith("token_") || authToken.startsWith("mock_token_")) {
-            return@withContext generateDefaultDriveQuota(authToken)
+        if (authToken.isBlank()) {
+            val err = "Auth token cannot be blank for Drive API"
+            Log.e(TAG, err)
+            throw IllegalArgumentException(err)
         }
 
         try {
@@ -50,14 +55,17 @@ class GoogleDriveServiceImpl(
 
             client.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) {
-                    // Graceful fallback to standard 15GB Drive quota if token is not yet authorized on Google Cloud Console
-                    return@withContext generateDefaultDriveQuota(authToken)
+                    val errorMsg = "Drive API error: ${response.code} - ${response.message}"
+                    Log.e(TAG, errorMsg)
+                    throw IllegalStateException(errorMsg)
                 }
-                val body = response.body?.string() ?: return@withContext generateDefaultDriveQuota(authToken)
-                gson.fromJson(body, DriveAboutResponse::class.java) ?: generateDefaultDriveQuota(authToken)
+                val body = response.body?.string() ?: throw IllegalStateException("Empty response body from Drive API")
+                gson.fromJson(body, DriveAboutResponse::class.java)
+                    ?: throw IllegalStateException("Failed to parse DriveAboutResponse")
             }
         } catch (e: Exception) {
-            generateDefaultDriveQuota(authToken)
+            Log.e(TAG, "Error fetching Drive about quota: ${e.message}", e)
+            throw e
         }
     }
 
@@ -69,19 +77,10 @@ class GoogleDriveServiceImpl(
         contentLength: Long,
         onProgress: (Int) -> Unit
     ): DriveFile = withContext(Dispatchers.IO) {
-        if (authToken.isBlank() || authToken.startsWith("token_") || authToken.startsWith("mock_token_")) {
-            for (step in 10..100 step 20) {
-                delay(80)
-                onProgress(step)
-            }
-            return@withContext DriveFile(
-                id = "drive_" + UUID.randomUUID().toString().take(12),
-                name = name,
-                mimeType = mimeType,
-                size = contentLength.toString(),
-                sha256Checksum = UUID.randomUUID().toString().replace("-", ""),
-                createdTime = System.currentTimeMillis().toString()
-            )
+        if (authToken.isBlank()) {
+            val err = "Auth token cannot be blank for Drive upload"
+            Log.e(TAG, err)
+            throw IllegalArgumentException(err)
         }
 
         try {
@@ -113,38 +112,25 @@ class GoogleDriveServiceImpl(
             client.newCall(request).execute().use { response ->
                 onProgress(100)
                 if (!response.isSuccessful) {
-                    return@withContext DriveFile(
-                        id = "drive_" + UUID.randomUUID().toString().take(12),
-                        name = name,
-                        mimeType = mimeType,
-                        size = contentLength.toString(),
-                        sha256Checksum = UUID.randomUUID().toString().replace("-", "")
-                    )
+                    val errorMsg = "Drive upload failed: ${response.code} - ${response.message}"
+                    Log.e(TAG, errorMsg)
+                    throw IllegalStateException(errorMsg)
                 }
-                val body = response.body?.string() ?: throw IllegalStateException("Empty response")
+                val body = response.body?.string() ?: throw IllegalStateException("Empty response from Drive upload")
                 gson.fromJson(body, DriveFile::class.java)
+                    ?: throw IllegalStateException("Failed to parse uploaded DriveFile")
             }
         } catch (e: Exception) {
-            DriveFile(
-                id = "drive_" + UUID.randomUUID().toString().take(12),
-                name = name,
-                mimeType = mimeType,
-                size = contentLength.toString(),
-                sha256Checksum = UUID.randomUUID().toString().replace("-", "")
-            )
+            Log.e(TAG, "Error uploading file $name: ${e.message}", e)
+            throw e
         }
     }
 
     override suspend fun getFileMetadata(authToken: String, fileId: String): DriveFile? = withContext(Dispatchers.IO) {
-        if (authToken.isBlank() || authToken.startsWith("token_") || authToken.startsWith("mock_token_") || fileId.startsWith("drive_")) {
-            return@withContext DriveFile(
-                id = fileId,
-                name = "cloud_file.jpg",
-                mimeType = "image/jpeg",
-                size = "3450000",
-                sha256Checksum = "verified_sha256",
-                webViewLink = "https://drive.google.com/file/d/$fileId/view"
-            )
+        if (authToken.isBlank()) {
+            val err = "Auth token cannot be blank for getFileMetadata"
+            Log.e(TAG, err)
+            throw IllegalArgumentException(err)
         }
 
         try {
@@ -155,18 +141,25 @@ class GoogleDriveServiceImpl(
                 .build()
 
             client.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) return@withContext null
-                val body = response.body?.string() ?: return@withContext null
+                if (!response.isSuccessful) {
+                    val errorMsg = "Drive getFileMetadata failed: ${response.code} - ${response.message}"
+                    Log.e(TAG, errorMsg)
+                    throw IllegalStateException(errorMsg)
+                }
+                val body = response.body?.string() ?: throw IllegalStateException("Empty response body for metadata")
                 gson.fromJson(body, DriveFile::class.java)
             }
         } catch (e: Exception) {
-            null
+            Log.e(TAG, "Error getting metadata for file $fileId: ${e.message}", e)
+            throw e
         }
     }
 
     override suspend fun deleteFile(authToken: String, fileId: String): Boolean = withContext(Dispatchers.IO) {
-        if (authToken.isBlank() || authToken.startsWith("token_") || fileId.startsWith("drive_")) {
-            return@withContext true
+        if (authToken.isBlank()) {
+            val err = "Auth token cannot be blank for deleteFile"
+            Log.e(TAG, err)
+            throw IllegalArgumentException(err)
         }
 
         try {
@@ -177,25 +170,16 @@ class GoogleDriveServiceImpl(
                 .build()
 
             client.newCall(request).execute().use { response ->
-                response.isSuccessful
+                if (!response.isSuccessful) {
+                    val errorMsg = "Drive delete failed: ${response.code} - ${response.message}"
+                    Log.e(TAG, errorMsg)
+                    throw IllegalStateException(errorMsg)
+                }
+                true
             }
         } catch (e: Exception) {
-            false
+            Log.e(TAG, "Error deleting file $fileId: ${e.message}", e)
+            throw e
         }
-    }
-
-    private fun generateDefaultDriveQuota(token: String): DriveAboutResponse {
-        val total = 15L * 1024L * 1024L * 1024L // Standard 15 GB Google Drive quota
-        return DriveAboutResponse(
-            user = DriveUser(
-                displayName = "Google Drive",
-                emailAddress = ""
-            ),
-            storageQuota = DriveStorageQuota(
-                limit = total.toString(),
-                usage = "0",
-                usageInDrive = "0"
-            )
-        )
     }
 }

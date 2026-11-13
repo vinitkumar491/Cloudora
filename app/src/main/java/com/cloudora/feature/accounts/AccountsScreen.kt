@@ -2,6 +2,7 @@ package com.cloudora.feature.accounts
 
 import android.app.Activity
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -43,6 +44,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -79,6 +81,19 @@ fun AccountsScreen(
         contract = ActivityResultContracts.StartActivityForResult()
     ) { result ->
         viewModel.handleAccountSelection(result.resultCode, result.data)
+    }
+
+    val authorizationLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        viewModel.handleAuthorizationResult(result.resultCode, result.data)
+    }
+
+    LaunchedEffect(uiState.resolutionPendingIntent) {
+        uiState.resolutionPendingIntent?.let { pendingIntent ->
+            val request = IntentSenderRequest.Builder(pendingIntent.intentSender).build()
+            authorizationLauncher.launch(request)
+        }
     }
 
     Column(

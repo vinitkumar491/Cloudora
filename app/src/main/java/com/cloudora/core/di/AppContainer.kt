@@ -41,7 +41,8 @@ class AppContainer(val context: Context) {
         AccountRepositoryImpl(
             accountDao = database.accountDao(),
             driveService = driveService,
-            tokenStorage = tokenStorage
+            tokenStorage = tokenStorage,
+            googleAuthManager = googleAuthManager
         )
     }
 

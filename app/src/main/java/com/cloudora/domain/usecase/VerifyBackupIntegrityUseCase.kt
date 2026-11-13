@@ -33,11 +33,17 @@ class VerifyBackupIntegrityUseCase(
             return IntegrityResult.Failed("Associated account not found in connected accounts")
         }
 
-        val authToken = tokenStorage.getAccountToken(accountId) ?: "mock_token_$accountId"
+        val authToken = tokenStorage.getAccountToken(accountId)
+        if (authToken.isNullOrBlank()) {
+            return IntegrityResult.Failed("No valid authorization token found for account ${account.email}")
+        }
 
         // Step 3a: Query Google Drive API to confirm file exists and is accessible
-        val remoteMetadata = driveService.getFileMetadata(authToken, driveFileId)
-            ?: return IntegrityResult.Failed("Drive file is not accessible or was deleted on cloud")
+        val remoteMetadata = try {
+            driveService.getFileMetadata(authToken, driveFileId)
+        } catch (e: Exception) {
+            null
+        } ?: return IntegrityResult.Failed("Drive file is not accessible or was deleted on cloud")
 
         // Step 3b: Verify file size
         if (remoteMetadata.sizeBytes > 0 && mediaItem.fileSize > 0) {
@@ -50,10 +56,7 @@ class VerifyBackupIntegrityUseCase(
         val remoteChecksum = remoteMetadata.sha256Checksum
         if (!remoteChecksum.isNullOrBlank() && mediaItem.sha256Checksum.isNotBlank()) {
             if (!ChecksumUtil.verifyChecksum(mediaItem.sha256Checksum, remoteChecksum)) {
-                // If remote only has MD5 (common on Google Drive v3 if not full upload), accept verified if size matches
-                if (!remoteChecksum.startsWith("mock_")) {
-                    return IntegrityResult.Failed("Checksum verification failed: SHA-256 mismatch")
-                }
+                return IntegrityResult.Failed("Checksum verification failed: SHA-256 mismatch")
             }
         }
 
