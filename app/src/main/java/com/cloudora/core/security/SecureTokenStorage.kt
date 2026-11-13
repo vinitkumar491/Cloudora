@@ -32,6 +32,14 @@ class SecureTokenStorage(context: Context) {
         return sharedPreferences.getString(KEY_TOKEN_PREFIX + accountId, null)
     }
 
+    fun saveFolderId(accountId: String, folderId: String) {
+        sharedPreferences.edit().putString(KEY_FOLDER_PREFIX + accountId, folderId).apply()
+    }
+
+    fun getFolderId(accountId: String): String? {
+        return sharedPreferences.getString(KEY_FOLDER_PREFIX + accountId, null)
+    }
+
     fun saveRefreshToken(accountId: String, refreshToken: String) {
         sharedPreferences.edit().putString(KEY_REFRESH_PREFIX + accountId, refreshToken).apply()
     }
@@ -56,6 +64,7 @@ class SecureTokenStorage(context: Context) {
         private const val FALLBACK_PREFS_FILENAME = "cloudora_fallback_tokens"
         private const val KEY_TOKEN_PREFIX = "auth_token_"
         private const val KEY_REFRESH_PREFIX = "refresh_token_"
+        private const val KEY_FOLDER_PREFIX = "cloudora_folder_"
     }
 }
 

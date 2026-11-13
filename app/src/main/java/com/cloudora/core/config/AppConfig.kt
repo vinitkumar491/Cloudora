@@ -17,3 +17,4 @@ object AppConfig {
      */
     const val DEV_MAX_FILES_TO_UPLOAD: Int = 5
 }
+

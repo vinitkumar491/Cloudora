@@ -39,6 +39,7 @@ class GoogleDriveServiceImpl(
 
     companion object {
         private const val TAG = "GoogleDriveService"
+        private val folderCache = java.util.concurrent.ConcurrentHashMap<String, String>()
     }
 
     override suspend fun getAbout(authToken: String): DriveAboutResponse = withContext(Dispatchers.IO) {
@@ -71,24 +72,32 @@ class GoogleDriveServiceImpl(
         }
     }
 
-    private val folderCache = java.util.concurrent.ConcurrentHashMap<String, String>()
-
     override suspend fun getOrCreateFolder(authToken: String, folderName: String): String = withContext(Dispatchers.IO) {
         if (authToken.isBlank()) {
             throw IllegalArgumentException("Auth token cannot be blank for folder operations")
         }
 
-        val cacheKey = "${authToken.hashCode()}_$folderName"
-        folderCache[cacheKey]?.let { return@withContext it }
+        // Check in-memory cache first
+        val cached = folderCache[folderName]
+        if (!cached.isNullOrBlank()) {
+            return@withContext cached
+        }
 
         try {
-            // Search if folder already exists
-            val encodedQuery = java.net.URLEncoder.encode(
-                "name = '$folderName' and mimeType = 'application/vnd.google-apps.folder' and trashed = false",
-                "UTF-8"
-            )
+            // Search if folder already exists (querying by name, mimeType, and not trashed)
+            val queryParam = "name = '$folderName' and mimeType = 'application/vnd.google-apps.folder' and trashed = false"
+            val url = okhttp3.HttpUrl.Builder()
+                .scheme("https")
+                .host("www.googleapis.com")
+                .addPathSegments("drive/v3/files")
+                .addQueryParameter("q", queryParam)
+                .addQueryParameter("fields", "files(id, name, mimeType)")
+                .addQueryParameter("spaces", "drive")
+                .addQueryParameter("pageSize", "10")
+                .build()
+
             val searchRequest = Request.Builder()
-                .url("https://www.googleapis.com/drive/v3/files?q=$encodedQuery&fields=files(id,name)&spaces=drive")
+                .url(url)
                 .header("Authorization", "Bearer $authToken")
                 .get()
                 .build()
@@ -97,18 +106,23 @@ class GoogleDriveServiceImpl(
                 if (response.isSuccessful) {
                     val body = response.body?.string()
                     val listResponse = gson.fromJson(body, DriveFileListResponse::class.java)
-                    listResponse?.files?.firstOrNull()?.id
+                    val found = listResponse?.files?.firstOrNull()?.id
+                    if (!found.isNullOrBlank()) {
+                        Log.d(TAG, "Found existing Drive folder '$folderName' with ID: $found")
+                    }
+                    found
                 } else {
+                    Log.w(TAG, "Failed to query folders: code=${response.code}, message=${response.message}")
                     null
                 }
             }
 
-            if (existingFolderId != null) {
-                folderCache[cacheKey] = existingFolderId
+            if (!existingFolderId.isNullOrBlank()) {
+                folderCache[folderName] = existingFolderId
                 return@withContext existingFolderId
             }
 
-            // Create new folder
+            // Create new folder only if no existing folder is found
             val folderMetadata = mapOf(
                 "name" to folderName,
                 "mimeType" to "application/vnd.google-apps.folder"
@@ -133,7 +147,8 @@ class GoogleDriveServiceImpl(
                 createdFile?.id ?: throw IllegalStateException("Failed to parse created folder response")
             }
 
-            folderCache[cacheKey] = createdFolderId
+            Log.i(TAG, "Created single new Drive folder '$folderName' with ID: $createdFolderId")
+            folderCache[folderName] = createdFolderId
             createdFolderId
         } catch (e: Exception) {
             Log.e(TAG, "Error getting or creating folder $folderName: ${e.message}", e)

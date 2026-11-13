@@ -127,8 +127,16 @@ class BackupWorker(
                     continue
                 }
 
+                // Retrieve persisted folder ID for this account or search/create once
                 val cloudoraFolderId = try {
-                    driveService.getOrCreateFolder(freshToken, "Cloudora")
+                    val persisted = tokenStorage.getFolderId(destinationAccount.accountId)
+                    if (!persisted.isNullOrBlank()) {
+                        persisted
+                    } else {
+                        val folderId = driveService.getOrCreateFolder(freshToken, "Cloudora")
+                        tokenStorage.saveFolderId(destinationAccount.accountId, folderId)
+                        folderId
+                    }
                 } catch (e: Exception) {
                     Log.w(TAG, "Could not get/create Cloudora folder, uploading to root: ${e.message}")
                     null
