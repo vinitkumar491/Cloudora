@@ -8,6 +8,8 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import com.cloudora.core.di.AppContainer
 import com.cloudora.worker.BackupWorker
+import com.cloudora.worker.CameraMediaObserver
+import com.cloudora.worker.CameraScanWorker
 import com.cloudora.worker.CleanupWorker
 import java.util.concurrent.TimeUnit
 
@@ -16,16 +18,36 @@ class CloudoraApp : Application() {
     lateinit var container: AppContainer
         private set
 
+    private var cameraObserver: CameraMediaObserver? = null
+
     override fun onCreate() {
         super.onCreate()
         container = AppContainer(this)
         setupPeriodicWorkers()
+        registerCameraMediaObserver()
+    }
+
+    private fun registerCameraMediaObserver() {
+        cameraObserver = CameraMediaObserver.register(this)
+        // Also trigger an initial scan and auto-backup check on startup
+        CameraScanWorker.scheduleImmediate(this)
     }
 
     private fun setupPeriodicWorkers() {
         val constraints = Constraints.Builder()
             .setRequiredNetworkType(NetworkType.CONNECTED)
             .build()
+
+        val periodicCameraScan = PeriodicWorkRequestBuilder<CameraScanWorker>(1, TimeUnit.HOURS)
+            .setConstraints(constraints)
+            .addTag(CameraScanWorker.TAG_CAMERA_SCAN)
+            .build()
+
+        WorkManager.getInstance(this).enqueueUniquePeriodicWork(
+            "cloudora_periodic_camera_scan",
+            ExistingPeriodicWorkPolicy.KEEP,
+            periodicCameraScan
+        )
 
         val periodicBackup = PeriodicWorkRequestBuilder<BackupWorker>(2, TimeUnit.HOURS)
             .setConstraints(constraints)
@@ -49,4 +71,3 @@ class CloudoraApp : Application() {
         )
     }
 }
-
