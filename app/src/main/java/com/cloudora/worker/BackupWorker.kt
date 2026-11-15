@@ -89,9 +89,10 @@ class BackupWorker(
                 continue
             }
 
-            // Step 1 & 2 of distribution algorithm: Select account with max available storage
+            // Step 1 & 2 of distribution algorithm: Select account with max available storage (keeping at least 100MB free buffer)
+            val safetyBuffer = com.cloudora.core.config.AppConfig.MIN_FREE_STORAGE_BUFFER_BYTES
             val accounts = accountDao.getAllAccounts()
-                .filter { it.connectionStatus == ConnectionStatus.CONNECTED.name && it.availableQuota >= mediaEntity.fileSize }
+                .filter { it.connectionStatus == ConnectionStatus.CONNECTED.name && ((it.availableQuota - mediaEntity.fileSize) >= safetyBuffer) }
                 .sortedByDescending { it.availableQuota }
 
             if (accounts.isEmpty()) {

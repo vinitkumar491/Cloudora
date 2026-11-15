@@ -1,5 +1,6 @@
 package com.cloudora.domain.usecase
 
+import com.cloudora.core.config.AppConfig
 import com.cloudora.domain.model.ConnectionStatus
 import com.cloudora.domain.model.GoogleAccount
 import com.cloudora.domain.repository.AccountRepository
@@ -10,8 +11,8 @@ class SelectBestAccountForUploadUseCase(
     suspend operator fun invoke(fileSize: Long): GoogleAccount? {
         val accounts = accountRepository.getAllAccounts()
 
-        // 1 & 2: Filter connected accounts with sufficient capacity (leaving at least 50MB safety buffer)
-        val safetyBuffer = 50L * 1024L * 1024L
+        // Filter connected accounts with sufficient capacity (leaving at least 100MB free safety buffer)
+        val safetyBuffer = AppConfig.MIN_FREE_STORAGE_BUFFER_BYTES
         val eligibleAccounts = accounts.filter { account ->
             account.connectionStatus == ConnectionStatus.CONNECTED &&
                     (account.availableQuota - fileSize) >= safetyBuffer
@@ -21,8 +22,7 @@ class SelectBestAccountForUploadUseCase(
             return null
         }
 
-        // 3: Select account with the most available storage
+        // Select account with the most available storage
         return eligibleAccounts.maxByOrNull { it.availableQuota }
     }
 }
-

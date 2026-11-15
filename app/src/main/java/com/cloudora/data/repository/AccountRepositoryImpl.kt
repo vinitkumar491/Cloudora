@@ -149,8 +149,9 @@ class AccountRepositoryImpl(
 
     override suspend fun getBestAccountForUpload(fileSize: Long): GoogleAccount? = withContext(Dispatchers.IO) {
         val accounts = getAllAccounts()
+        val safetyBuffer = com.cloudora.core.config.AppConfig.MIN_FREE_STORAGE_BUFFER_BYTES
         accounts
-            .filter { it.connectionStatus == ConnectionStatus.CONNECTED && (it.availableQuota >= fileSize) }
+            .filter { it.connectionStatus == ConnectionStatus.CONNECTED && ((it.availableQuota - fileSize) >= safetyBuffer) }
             .maxByOrNull { it.availableQuota }
     }
 }

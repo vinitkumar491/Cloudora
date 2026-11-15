@@ -61,12 +61,12 @@ class CameraScanWorker(
                 return@withContext Result.success()
             }
 
-            // Verify if there are connected Google accounts before queueing
+            // Verify if there are connected Google accounts with at least 100MB free storage buffer before queueing
             val connectedAccounts = container.accountRepository.getAllAccounts()
-                .filter { it.connectionStatus.name == "CONNECTED" && it.availableQuota > 0 }
+                .filter { it.connectionStatus.name == "CONNECTED" && it.availableQuota > AppConfig.MIN_FREE_STORAGE_BUFFER_BYTES }
 
             if (connectedAccounts.isEmpty()) {
-                Log.d(TAG, "No connected Google Drive accounts with available quota found.")
+                Log.d(TAG, "No connected Google Drive accounts with > 100MB available quota found.")
                 return@withContext Result.success()
             }
 

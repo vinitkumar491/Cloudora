@@ -107,6 +107,28 @@ class AlgorithmAndDistributionTest {
     }
 
     @Test
+    fun testKeep100MbFreeSafetyBuffer() = runBlocking {
+        // Account has 105 MB free
+        val acc1 = GoogleAccount(
+            accountId = "1",
+            email = "nearly_full@gmail.com",
+            availableQuota = 105L * 1024L * 1024L,
+            connectionStatus = ConnectionStatus.CONNECTED
+        )
+        val repo = MockAccountRepository(listOf(acc1))
+        val useCase = SelectBestAccountForUploadUseCase(repo)
+
+        // Uploading 10 MB would leave 95 MB free (< 100 MB safety buffer), must be rejected
+        val rejected = useCase(fileSize = 10L * 1024L * 1024L)
+        assertNull(rejected)
+
+        // Uploading 2 MB leaves 103 MB free (>= 100 MB safety buffer), allowed
+        val accepted = useCase(fileSize = 2L * 1024L * 1024L)
+        assertNotNull(accepted)
+        assertEquals("nearly_full@gmail.com", accepted?.email)
+    }
+
+    @Test
     fun testUnifiedStoragePoolCalculation() = runBlocking {
         val acc1 = GoogleAccount(
             accountId = "1",
