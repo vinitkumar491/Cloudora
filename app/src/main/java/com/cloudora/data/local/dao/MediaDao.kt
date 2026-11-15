@@ -98,6 +98,7 @@ interface MediaDao {
         SELECT * FROM media 
         WHERE backupStatus IN ('LOCAL_ONLY', 'FAILED') 
         AND localDeletionStatus = 'EXISTS'
+        AND mediaId NOT IN (SELECT mediaId FROM uploads WHERE uploadStatus IN ('QUEUED', 'IN_PROGRESS'))
         ORDER BY createdAt DESC 
         LIMIT :limit
     """)
@@ -107,6 +108,7 @@ interface MediaDao {
         SELECT COUNT(*) FROM media 
         WHERE backupStatus IN ('LOCAL_ONLY', 'FAILED') 
         AND localDeletionStatus = 'EXISTS'
+        AND mediaId NOT IN (SELECT mediaId FROM uploads WHERE uploadStatus IN ('QUEUED', 'IN_PROGRESS'))
     """)
     suspend fun getUnbackedMediaCount(): Int
 
