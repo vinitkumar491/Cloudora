@@ -27,6 +27,11 @@ enum class CleanupStep {
     REPORT
 }
 
+enum class CleanupMode {
+    OLDEST_1000,
+    ALL
+}
+
 data class CleanupReportData(
     val filesDeletedCount: Int = 0,
     val filesFailedCount: Int = 0,
@@ -37,11 +42,27 @@ data class CleanupReportData(
 data class CleanupUiState(
     val currentStep: CleanupStep = CleanupStep.SCANNING,
     val eligibility: CleanupEligibility = CleanupEligibility(),
+    val selectedMode: CleanupMode = CleanupMode.OLDEST_1000,
     val report: CleanupReportData = CleanupReportData(),
     val isScanning: Boolean = false,
     val deletionProgress: Float = 0f,
     val pendingDeleteIntentSender: IntentSender? = null
-)
+) {
+    val itemsToClean: List<MediaItem>
+        get() = when (selectedMode) {
+            CleanupMode.OLDEST_1000 -> eligibility.verifiedItems.sortedBy { it.createdAt }.take(1000)
+            CleanupMode.ALL -> eligibility.verifiedItems
+        }
+
+    val bytesToClean: Long
+        get() = itemsToClean.sumOf { it.fileSize }
+
+    val oldest1000Items: List<MediaItem>
+        get() = eligibility.verifiedItems.sortedBy { it.createdAt }.take(1000)
+
+    val oldest1000Bytes: Long
+        get() = oldest1000Items.sumOf { it.fileSize }
+}
 
 class CleanupViewModel(
     private val container: AppContainer,
@@ -79,6 +100,10 @@ class CleanupViewModel(
         }
     }
 
+    fun setCleanupMode(mode: CleanupMode) {
+        _uiState.value = _uiState.value.copy(selectedMode = mode)
+    }
+
     fun showConfirmationDialog() {
         _uiState.value = _uiState.value.copy(currentStep = CleanupStep.CONFIRMATION_DIALOG)
     }
@@ -89,7 +114,7 @@ class CleanupViewModel(
 
     fun executeDeletion() {
         viewModelScope.launch {
-            val itemsToDelete = _uiState.value.eligibility.verifiedItems
+            val itemsToDelete = _uiState.value.itemsToClean
             if (itemsToDelete.isEmpty()) {
                 _uiState.value = _uiState.value.copy(
                     currentStep = CleanupStep.REPORT,

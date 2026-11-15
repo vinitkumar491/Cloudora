@@ -322,4 +322,44 @@ class FreeUpStorageIntegrityTest {
         assertEquals(0, deletedCount)
         assertEquals(1, failedCount)
     }
+
+    @Test
+    fun testSelectOldest1000ItemsForCleanup() {
+        // Create 1500 verified items with timestamps
+        val items = (1..1500).map { i ->
+            MediaItem(
+                mediaId = "media_$i",
+                fileName = "file_$i.jpg",
+                mimeType = "image/jpeg",
+                fileSize = 1000L,
+                createdAt = i * 1000L, // 1000 is oldest, 1500000 is newest
+                backupStatus = BackupStatus.BACKED_UP,
+                verificationStatus = VerificationStatus.VERIFIED
+            )
+        }
+
+        val eligibility = com.cloudora.domain.model.CleanupEligibility(
+            eligibleFilesCount = items.size,
+            totalBytesToFree = items.sumOf { it.fileSize },
+            verifiedItems = items.shuffled() // shuffled to verify sorting by createdAt
+        )
+
+        val uiStateOldest = com.cloudora.feature.cleanup.CleanupUiState(
+            eligibility = eligibility,
+            selectedMode = com.cloudora.feature.cleanup.CleanupMode.OLDEST_1000
+        )
+
+        val targetItems = uiStateOldest.itemsToClean
+        assertEquals("Must select exactly 1000 items", 1000, targetItems.size)
+
+        // Verify they are the 1000 oldest
+        val maxTimestampInOldest = targetItems.maxOf { it.createdAt }
+        assertEquals("The max timestamp in 1000 oldest should be 1000000L", 1000L * 1000L, maxTimestampInOldest)
+
+        // Verify newest 500 (1001..1500) are NOT selected
+        val selectedIds = targetItems.map { it.mediaId }.toSet()
+        assertFalse("Newest item must not be included in oldest 1000 cleanup", selectedIds.contains("media_1500"))
+        assertFalse("1001th item must not be included", selectedIds.contains("media_1001"))
+        assertTrue("Oldest item must be included", selectedIds.contains("media_1"))
+    }
 }

@@ -5,6 +5,8 @@ import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,6 +30,7 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Photo
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.VerifiedUser
@@ -44,6 +47,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -121,6 +126,7 @@ fun FreeUpStorageScreen(
                 CleanupStep.SCANNING -> ScanningView()
                 CleanupStep.READY_TO_FREE, CleanupStep.CONFIRMATION_DIALOG -> ReadyToFreeView(
                     uiState = uiState,
+                    onSelectMode = { viewModel.setCleanupMode(it) },
                     onFreeUpClick = { viewModel.showConfirmationDialog() }
                 )
                 CleanupStep.DELETING -> DeletingView(progress = uiState.deletionProgress)
@@ -130,10 +136,10 @@ fun FreeUpStorageScreen(
                 )
             }
 
-            // Explicit Confirmation Dialog (PRD Step 5)
+            // Explicit Confirmation Dialog
             if (uiState.currentStep == CleanupStep.CONFIRMATION_DIALOG) {
                 ConfirmationDialog(
-                    eligibility = uiState.eligibility,
+                    uiState = uiState,
                     onDismiss = { viewModel.dismissConfirmationDialog() },
                     onConfirm = { viewModel.executeDeletion() }
                 )
@@ -176,9 +182,13 @@ private fun ScanningView() {
 @Composable
 private fun ReadyToFreeView(
     uiState: CleanupUiState,
+    onSelectMode: (CleanupMode) -> Unit,
     onFreeUpClick: () -> Unit
 ) {
     val eligibility = uiState.eligibility
+    val targetItems = uiState.itemsToClean
+    val targetBytes = uiState.bytesToClean
+    val targetFormatted = FileSizeFormatter.format(targetBytes)
     val totalFreedFormatted = FileSizeFormatter.format(eligibility.totalBytesToFree)
 
     if (eligibility.eligibleFilesCount == 0) {
@@ -237,7 +247,7 @@ private fun ReadyToFreeView(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = "Ready to Free Up",
+                                    text = if (uiState.selectedMode == CleanupMode.OLDEST_1000) "Ready to Free Up (Oldest Media)" else "Ready to Free Up (All Verified)",
                                     style = MaterialTheme.typography.titleMedium,
                                     color = Color.White.copy(alpha = 0.9f)
                                 )
@@ -248,7 +258,7 @@ private fun ReadyToFreeView(
                                         .padding(horizontal = 10.dp, vertical = 4.dp)
                                 ) {
                                     Text(
-                                        text = "${eligibility.eligibleFilesCount} Verified",
+                                        text = "${targetItems.size} Verified",
                                         style = MaterialTheme.typography.labelSmall,
                                         fontWeight = FontWeight.Bold,
                                         color = Color.White
@@ -259,7 +269,7 @@ private fun ReadyToFreeView(
                             Spacer(modifier = Modifier.height(16.dp))
 
                             Text(
-                                text = totalFreedFormatted,
+                                text = targetFormatted,
                                 style = MaterialTheme.typography.displayLarge,
                                 fontWeight = FontWeight.ExtraBold,
                                 color = Color.White
@@ -268,7 +278,7 @@ private fun ReadyToFreeView(
                             Spacer(modifier = Modifier.height(6.dp))
 
                             Text(
-                                text = "Can be safely removed from your device storage.",
+                                text = "Can be safely removed from your phone storage (Google Drive backup verified).",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = Color.White.copy(alpha = 0.85f)
                             )
@@ -277,7 +287,7 @@ private fun ReadyToFreeView(
                 }
             }
 
-            // Calculation Breakdown Table (PRD Step 4)
+            // Cleanup Option Selector: 1,000 Oldest vs All
             item {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
@@ -286,11 +296,160 @@ private fun ReadyToFreeView(
                 ) {
                     Column(modifier = Modifier.padding(18.dp)) {
                         Text(
-                            text = "Storage Breakdown",
+                            text = "Choose Cleanup Amount",
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold
                         )
                         Spacer(modifier = Modifier.height(12.dp))
+
+                        // Option 1: 1,000 Oldest Photos & Videos
+                        val oldestCount = uiState.oldest1000Items.size
+                        val oldestBytes = uiState.oldest1000Bytes
+                        val oldestFormatted = FileSizeFormatter.format(oldestBytes)
+                        val isOldestSelected = uiState.selectedMode == CleanupMode.OLDEST_1000
+
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .border(
+                                    width = if (isOldestSelected) 2.dp else 1.dp,
+                                    color = if (isOldestSelected) BrandBlue else MaterialTheme.colorScheme.outline.copy(alpha = 0.2f),
+                                    shape = RoundedCornerShape(14.dp)
+                                )
+                                .clickable { onSelectMode(CleanupMode.OLDEST_1000) },
+                            color = if (isOldestSelected) BrandBlue.copy(alpha = 0.08f) else MaterialTheme.colorScheme.surface
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(14.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                RadioButton(
+                                    selected = isOldestSelected,
+                                    onClick = { onSelectMode(CleanupMode.OLDEST_1000) },
+                                    colors = RadioButtonDefaults.colors(selectedColor = BrandBlue)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text(
+                                            text = if (oldestCount < 1000) "Delete $oldestCount Oldest Files" else "Delete 1,000 Oldest Files",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (isOldestSelected) BrandBlue else MaterialTheme.colorScheme.onSurface
+                                        )
+                                        Surface(
+                                            shape = RoundedCornerShape(6.dp),
+                                            color = BrandBlue.copy(alpha = 0.15f)
+                                        ) {
+                                            Text(
+                                                text = oldestFormatted,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = BrandBlue,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Text(
+                                        text = "Deletes the oldest photos and videos from your mobile that are verified and safely backed up to Google Drive.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(10.dp))
+
+                        // Option 2: Delete All Verified Files
+                        val isAllSelected = uiState.selectedMode == CleanupMode.ALL
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .border(
+                                    width = if (isAllSelected) 2.dp else 1.dp,
+                                    color = if (isAllSelected) BrandBlue else MaterialTheme.colorScheme.outline.copy(alpha = 0.2f),
+                                    shape = RoundedCornerShape(14.dp)
+                                )
+                                .clickable { onSelectMode(CleanupMode.ALL) },
+                            color = if (isAllSelected) BrandBlue.copy(alpha = 0.08f) else MaterialTheme.colorScheme.surface
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(14.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                RadioButton(
+                                    selected = isAllSelected,
+                                    onClick = { onSelectMode(CleanupMode.ALL) },
+                                    colors = RadioButtonDefaults.colors(selectedColor = BrandBlue)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text(
+                                            text = "Delete All Verified Files",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (isAllSelected) BrandBlue else MaterialTheme.colorScheme.onSurface
+                                        )
+                                        Surface(
+                                            shape = RoundedCornerShape(6.dp),
+                                            color = SoftViolet.copy(alpha = 0.15f)
+                                        ) {
+                                            Text(
+                                                text = totalFreedFormatted,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = SoftViolet,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Text(
+                                        text = "Deletes all ${eligibility.eligibleFilesCount} duplicate local files from your mobile that are backed up in the cloud.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Calculation Breakdown Table
+            item {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(18.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                ) {
+                    Column(modifier = Modifier.padding(18.dp)) {
+                        Text(
+                            text = "Selected Files Breakdown",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Spacer(modifier = Modifier.height(12.dp))
+
+                        val selectedPhotos = targetItems.filter { it.mediaType == MediaType.IMAGE }
+                        val selectedVideos = targetItems.filter { it.mediaType == MediaType.VIDEO }
 
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -300,10 +459,10 @@ private fun ReadyToFreeView(
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Icon(imageVector = Icons.Default.Photo, contentDescription = null, tint = BrandBlue)
                                 Spacer(modifier = Modifier.width(10.dp))
-                                Text(text = "Photos (${eligibility.eligiblePhotosCount} files)", style = MaterialTheme.typography.bodyMedium)
+                                Text(text = "Photos (${selectedPhotos.size} files)", style = MaterialTheme.typography.bodyMedium)
                             }
                             Text(
-                                text = FileSizeFormatter.format(eligibility.verifiedItems.filter { it.mediaType == MediaType.IMAGE }.sumOf { it.fileSize }),
+                                text = FileSizeFormatter.format(selectedPhotos.sumOf { it.fileSize }),
                                 style = MaterialTheme.typography.bodyMedium,
                                 fontWeight = FontWeight.SemiBold
                             )
@@ -319,10 +478,10 @@ private fun ReadyToFreeView(
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Icon(imageVector = Icons.Default.Videocam, contentDescription = null, tint = SoftViolet)
                                 Spacer(modifier = Modifier.width(10.dp))
-                                Text(text = "Videos (${eligibility.eligibleVideosCount} files)", style = MaterialTheme.typography.bodyMedium)
+                                Text(text = "Videos (${selectedVideos.size} files)", style = MaterialTheme.typography.bodyMedium)
                             }
                             Text(
-                                text = FileSizeFormatter.format(eligibility.verifiedItems.filter { it.mediaType == MediaType.VIDEO }.sumOf { it.fileSize }),
+                                text = FileSizeFormatter.format(selectedVideos.sumOf { it.fileSize }),
                                 style = MaterialTheme.typography.bodyMedium,
                                 fontWeight = FontWeight.SemiBold
                             )
@@ -357,7 +516,7 @@ private fun ReadyToFreeView(
                 }
             }
 
-            // CTA Button (PRD Step 5)
+            // CTA Button
             item {
                 Spacer(modifier = Modifier.height(8.dp))
                 Button(
@@ -371,7 +530,11 @@ private fun ReadyToFreeView(
                     Icon(imageVector = Icons.Default.CleaningServices, contentDescription = null)
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = "Free Up $totalFreedFormatted",
+                        text = if (uiState.selectedMode == CleanupMode.OLDEST_1000) {
+                            "Free Up ${targetItems.size} Oldest Files ($targetFormatted)"
+                        } else {
+                            "Free Up All ${targetItems.size} Files ($targetFormatted)"
+                        },
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold
                     )
@@ -404,30 +567,44 @@ private fun SafetyCheckItem(text: String) {
 
 @Composable
 private fun ConfirmationDialog(
-    eligibility: com.cloudora.domain.model.CleanupEligibility,
+    uiState: CleanupUiState,
     onDismiss: () -> Unit,
     onConfirm: () -> Unit
 ) {
-    val totalFormatted = FileSizeFormatter.format(eligibility.totalBytesToFree)
+    val itemsToClean = uiState.itemsToClean
+    val totalFormatted = FileSizeFormatter.format(uiState.bytesToClean)
+    val isOldest = uiState.selectedMode == CleanupMode.OLDEST_1000
+
+    val photosCount = itemsToClean.count { it.mediaType == MediaType.IMAGE }
+    val videosCount = itemsToClean.count { it.mediaType == MediaType.VIDEO }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Free Up $totalFormatted?", fontWeight = FontWeight.Bold) },
+        title = {
+            Text(
+                text = if (isOldest) "Delete ${itemsToClean.size} Oldest Files ($totalFormatted)?" else "Delete All ${itemsToClean.size} Files ($totalFormatted)?",
+                fontWeight = FontWeight.Bold
+            )
+        },
         text = {
             Column {
                 Text(
-                    text = "You are about to delete local copies of:",
+                    text = if (isOldest) {
+                        "You are about to delete local copies of the ${itemsToClean.size} oldest photos & videos from this mobile phone:"
+                    } else {
+                        "You are about to delete local copies of all ${itemsToClean.size} verified photos & videos from this mobile phone:"
+                    },
                     style = MaterialTheme.typography.bodyMedium
                 )
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
-                    text = "• ${eligibility.eligiblePhotosCount} verified photos\n• ${eligibility.eligibleVideosCount} verified videos",
+                    text = "• $photosCount photos\n• $videosCount videos",
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.SemiBold
                 )
                 Spacer(modifier = Modifier.height(12.dp))
                 Text(
-                    text = "Cloud backups are 100% intact on Google Drive and will remain untouched.",
+                    text = "Cloud backups are 100% verified on Google Drive and will remain completely safe.",
                     style = MaterialTheme.typography.bodySmall,
                     color = SuccessGreen
                 )
@@ -438,7 +615,7 @@ private fun ConfirmationDialog(
                 onClick = onConfirm,
                 colors = ButtonDefaults.buttonColors(containerColor = DangerRed)
             ) {
-                Text("Delete Local Copies")
+                Text("Delete from Mobile")
             }
         },
         dismissButton = {
@@ -506,51 +683,40 @@ private fun CleanupReportView(
             )
         }
 
-        Spacer(modifier = Modifier.height(24.dp))
+        Spacer(modifier = Modifier.height(20.dp))
 
         Text(
-            text = "Storage Cleaned Successfully!",
-            style = MaterialTheme.typography.headlineMedium,
-            fontWeight = FontWeight.ExtraBold,
-            textAlign = TextAlign.Center
+            text = "Storage Successfully Freed!",
+            style = MaterialTheme.typography.headlineSmall,
+            fontWeight = FontWeight.Bold
         )
 
         Spacer(modifier = Modifier.height(8.dp))
 
         Text(
-            text = "Freed ${FileSizeFormatter.format(report.actualStorageFreed)} of phone storage",
-            style = MaterialTheme.typography.titleMedium,
-            color = SuccessGreen,
-            fontWeight = FontWeight.Bold
+            text = FileSizeFormatter.format(report.actualStorageFreed),
+            style = MaterialTheme.typography.displayMedium,
+            fontWeight = FontWeight.ExtraBold,
+            color = BrandBlue
         )
-
-        Spacer(modifier = Modifier.height(24.dp))
-
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(18.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-        ) {
-            Column(modifier = Modifier.padding(18.dp)) {
-                ReportRow("Files safely deleted", "${report.filesDeletedCount}")
-                if (report.filesFailedCount > 0) {
-                    ReportRow("Files requiring user permission", "${report.filesFailedCount}")
-                }
-                ReportRow("Actual space freed", FileSizeFormatter.format(report.actualStorageFreed))
-                ReportRow("Cloud originals status", "Protected on Google Drive")
-            }
-        }
 
         Spacer(modifier = Modifier.height(16.dp))
 
-        Text(
-            text = "Thumbnails have been preserved in cache so your unified gallery continues showing every memory seamlessly.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = TextAlign.Center
-        )
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f))
+        ) {
+            Column(modifier = Modifier.padding(16.dp)) {
+                ReportRow("Local Copies Removed", "${report.filesDeletedCount} files")
+                if (report.filesFailedCount > 0) {
+                    ReportRow("Failed / Kept Intact", "${report.filesFailedCount} files")
+                }
+                ReportRow("Cloud Backups", "100% Safe on Google Drive")
+            }
+        }
 
-        Spacer(modifier = Modifier.height(32.dp))
+        Spacer(modifier = Modifier.height(28.dp))
 
         Button(
             onClick = onDone,
@@ -559,7 +725,7 @@ private fun CleanupReportView(
                 .height(52.dp),
             shape = RoundedCornerShape(14.dp)
         ) {
-            Text("Done")
+            Text("Done", style = MaterialTheme.typography.titleMedium)
         }
     }
 }
@@ -569,11 +735,18 @@ private fun ReportRow(label: String, value: String) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 6.dp),
+            .padding(vertical = 4.dp),
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
-        Text(text = label, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Text(text = value, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.Bold
+        )
     }
 }
-
