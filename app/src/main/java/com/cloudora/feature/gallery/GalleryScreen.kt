@@ -215,12 +215,10 @@ fun GalleryScreen(
                 }
             )
 
-            // 2. Status & Storage Micro-Banner (cloud_done, auto_awesome, more_vert)
+            // 2. Status & Storage Micro-Banner (cloud_done, more_vert)
             StatusMicroBanner(
                 isBackingUp = uiState.isBackingUp,
                 isScanning = uiState.isScanning,
-                showMemories = uiState.showMemories,
-                onToggleMemories = { viewModel.toggleShowMemories() },
                 onScanClick = { viewModel.scanDevicePhotos() },
                 availableAccounts = uiState.availableAccounts,
                 selectedAccount = uiState.selectedAccountEmail,
@@ -231,21 +229,7 @@ fun GalleryScreen(
                 onSelectFilter = { viewModel.setFilter(it) }
             )
 
-            // 3. Memories Stories Carousel (Horizontal Cards with Vibrant Gradients)
-            AnimatedVisibility(
-                visible = uiState.showMemories && uiState.memories.isNotEmpty(),
-                enter = fadeIn() + slideInVertically(),
-                exit = fadeOut() + slideOutVertically()
-            ) {
-                MemoriesCarousel(
-                    memories = uiState.memories,
-                    onStoryClick = { story ->
-                        viewModel.selectMedia(story.previewItem)
-                    }
-                )
-            }
-
-            // 4. Zoom View Segment Control (Years / Months / Days / All photos)
+            // 3. Zoom View Segment Control (Years / Months / Days / All photos)
             ZoomSegmentControl(
                 currentZoom = uiState.zoomLevel,
                 onZoomSelect = { viewModel.setZoomLevel(it) }
@@ -777,14 +761,12 @@ fun GooglePhotosLogo(modifier: Modifier = Modifier) {
 }
 
 // -----------------------------------------------------------------------------
-// 2. Status & Storage Micro-Banner (cloud_done, auto_awesome, more_vert)
+// 2. Status & Storage Micro-Banner (cloud_done, more_vert)
 // -----------------------------------------------------------------------------
 @Composable
 private fun StatusMicroBanner(
     isBackingUp: Boolean,
     isScanning: Boolean,
-    showMemories: Boolean,
-    onToggleMemories: () -> Unit,
     onScanClick: () -> Unit,
     availableAccounts: List<String>,
     selectedAccount: String?,
@@ -846,180 +828,67 @@ private fun StatusMicroBanner(
             }
         }
 
-        // Right Action Buttons (auto_awesome & more_vert)
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onToggleMemories, modifier = Modifier.size(32.dp)) {
+        // Right Action Button (more_vert)
+        Box {
+            IconButton(onClick = { moreMenuExpanded = true }, modifier = Modifier.size(32.dp)) {
                 Icon(
-                    imageVector = Icons.Default.AutoAwesome,
-                    contentDescription = "Toggle Memories",
-                    tint = if (showMemories) BrandBlue else MaterialTheme.colorScheme.onSurfaceVariant,
+                    imageVector = Icons.Default.MoreVert,
+                    contentDescription = "More Options",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(18.dp)
                 )
             }
 
-            Box {
-                IconButton(onClick = { moreMenuExpanded = true }, modifier = Modifier.size(32.dp)) {
-                    Icon(
-                        imageVector = Icons.Default.MoreVert,
-                        contentDescription = "More Options",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-
-                DropdownMenu(
-                    expanded = moreMenuExpanded,
-                    onDismissRequest = { moreMenuExpanded = false }
-                ) {
-                    DropdownMenuItem(
-                        text = { Text("Scan Device Photos & Videos") },
-                        leadingIcon = { Icon(Icons.Default.Sync, contentDescription = null) },
-                        onClick = {
-                            onScanClick()
-                            moreMenuExpanded = false
-                        }
-                    )
-                    androidx.compose.material3.HorizontalDivider()
-
-                    // Media Filters
-                    DropdownMenuItem(
-                        text = { Text("Filter: All Media") },
-                        onClick = { onSelectFilter(GalleryFilter.ALL); moreMenuExpanded = false }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Filter: Photos Only") },
-                        onClick = { onSelectFilter(GalleryFilter.PHOTOS); moreMenuExpanded = false }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Filter: Videos Only") },
-                        onClick = { onSelectFilter(GalleryFilter.VIDEOS); moreMenuExpanded = false }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Filter: Cloud Synced Only") },
-                        onClick = { onSelectFilter(GalleryFilter.BACKED_UP); moreMenuExpanded = false }
-                    )
-                    androidx.compose.material3.HorizontalDivider()
-
-                    // Sort
-                    DropdownMenuItem(
-                        text = { Text("Sort: Newest first") },
-                        onClick = { onSortChange(GallerySortOrder.NEWEST_FIRST); moreMenuExpanded = false }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Sort: Oldest first") },
-                        onClick = { onSortChange(GallerySortOrder.OLDEST_FIRST); moreMenuExpanded = false }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Sort: Largest first") },
-                        onClick = { onSortChange(GallerySortOrder.LARGEST_FIRST); moreMenuExpanded = false }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Sort: Name (A-Z)") },
-                        onClick = { onSortChange(GallerySortOrder.NAME_A_TO_Z); moreMenuExpanded = false }
-                    )
-                }
-            }
-        }
-    }
-}
-
-// -----------------------------------------------------------------------------
-// 3. Memories Stories Carousel (Horizontal Cards with Gradient Borders)
-// -----------------------------------------------------------------------------
-@Composable
-private fun MemoriesCarousel(
-    memories: List<StoryMemory>,
-    onStoryClick: (StoryMemory) -> Unit
-) {
-    LazyRow(
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        items(memories, key = { it.id }) { story ->
-            val gradientBrush = remember(story.gradientColors) {
-                Brush.linearGradient(
-                    colors = story.gradientColors.map { Color(it) }
-                )
-            }
-
-            Box(
-                modifier = Modifier
-                    .width(112.dp)
-                    .height(160.dp)
-                    .clip(RoundedCornerShape(24.dp))
-                    .background(gradientBrush)
-                    .padding(2.5.dp)
-                    .clickable { onStoryClick(story) }
+            DropdownMenu(
+                expanded = moreMenuExpanded,
+                onDismissRequest = { moreMenuExpanded = false }
             ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .clip(RoundedCornerShape(21.5.dp))
-                        .background(MaterialTheme.colorScheme.surfaceVariant)
-                ) {
-                    val preview = story.previewItem
-                    val context = LocalContext.current
-                    val imageRequest = remember(preview.localMediaUri, preview.thumbnailUri) {
-                        coil.request.ImageRequest.Builder(context)
-                            .data(preview.localMediaUri ?: preview.thumbnailUri)
-                            .crossfade(true)
-                            .size(300, 420)
-                            .build()
+                DropdownMenuItem(
+                    text = { Text("Scan Device Photos & Videos") },
+                    leadingIcon = { Icon(Icons.Default.Sync, contentDescription = null) },
+                    onClick = {
+                        onScanClick()
+                        moreMenuExpanded = false
                     }
+                )
+                androidx.compose.material3.HorizontalDivider()
 
-                    AsyncImage(
-                        model = imageRequest,
-                        contentDescription = story.title,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
+                // Media Filters
+                DropdownMenuItem(
+                    text = { Text("Filter: All Media") },
+                    onClick = { onSelectFilter(GalleryFilter.ALL); moreMenuExpanded = false }
+                )
+                DropdownMenuItem(
+                    text = { Text("Filter: Photos Only") },
+                    onClick = { onSelectFilter(GalleryFilter.PHOTOS); moreMenuExpanded = false }
+                )
+                DropdownMenuItem(
+                    text = { Text("Filter: Videos Only") },
+                    onClick = { onSelectFilter(GalleryFilter.VIDEOS); moreMenuExpanded = false }
+                )
+                DropdownMenuItem(
+                    text = { Text("Filter: Cloud Synced Only") },
+                    onClick = { onSelectFilter(GalleryFilter.BACKED_UP); moreMenuExpanded = false }
+                )
+                androidx.compose.material3.HorizontalDivider()
 
-                    // Dark gradient overlay
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(
-                                Brush.verticalGradient(
-                                    colors = listOf(
-                                        Color.Black.copy(alpha = 0.15f),
-                                        Color.Transparent,
-                                        Color.Black.copy(alpha = 0.85f)
-                                    )
-                                )
-                            )
-                    )
-
-                    // Story tag (top-left)
-                    Surface(
-                        shape = RoundedCornerShape(4.dp),
-                        color = Color.Black.copy(alpha = 0.45f),
-                        modifier = Modifier
-                            .padding(8.dp)
-                            .align(Alignment.TopStart)
-                    ) {
-                        Text(
-                            text = story.tag.uppercase(),
-                            color = Color.White.copy(alpha = 0.9f),
-                            fontSize = 8.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
-                        )
-                    }
-
-                    // Story title (bottom-left)
-                    Text(
-                        text = story.title,
-                        color = Color.White,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        lineHeight = 15.sp,
-                        maxLines = 2,
-                        modifier = Modifier
-                            .padding(8.dp)
-                            .align(Alignment.BottomStart)
-                    )
-                }
+                // Sort
+                DropdownMenuItem(
+                    text = { Text("Sort: Newest first") },
+                    onClick = { onSortChange(GallerySortOrder.NEWEST_FIRST); moreMenuExpanded = false }
+                )
+                DropdownMenuItem(
+                    text = { Text("Sort: Oldest first") },
+                    onClick = { onSortChange(GallerySortOrder.OLDEST_FIRST); moreMenuExpanded = false }
+                )
+                DropdownMenuItem(
+                    text = { Text("Sort: Largest first") },
+                    onClick = { onSortChange(GallerySortOrder.LARGEST_FIRST); moreMenuExpanded = false }
+                )
+                DropdownMenuItem(
+                    text = { Text("Sort: Name (A-Z)") },
+                    onClick = { onSortChange(GallerySortOrder.NAME_A_TO_Z); moreMenuExpanded = false }
+                )
             }
         }
     }
