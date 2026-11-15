@@ -34,6 +34,11 @@ interface GoogleDriveService {
         jsonContent: String,
         parentFolderId: String? = null
     ): DriveFile
+    suspend fun downloadJsonFile(
+        authToken: String,
+        name: String,
+        parentFolderId: String? = null
+    ): String?
 }
 
 class GoogleDriveServiceImpl(
@@ -369,6 +374,65 @@ class GoogleDriveServiceImpl(
         } catch (e: Exception) {
             Log.e(TAG, "Error uploading/updating json file $name: ${e.message}", e)
             throw e
+        }
+    }
+
+    override suspend fun downloadJsonFile(
+        authToken: String,
+        name: String,
+        parentFolderId: String?
+    ): String? = withContext(Dispatchers.IO) {
+        if (authToken.isBlank()) return@withContext null
+
+        try {
+            val queryParam = if (!parentFolderId.isNullOrBlank()) {
+                "name = '$name' and '$parentFolderId' in parents and trashed = false"
+            } else {
+                "name = '$name' and trashed = false"
+            }
+
+            val url = okhttp3.HttpUrl.Builder()
+                .scheme("https")
+                .host("www.googleapis.com")
+                .addPathSegments("drive/v3/files")
+                .addQueryParameter("q", queryParam)
+                .addQueryParameter("fields", "files(id, name)")
+                .addQueryParameter("spaces", "drive")
+                .build()
+
+            val searchRequest = Request.Builder()
+                .url(url)
+                .header("Authorization", "Bearer $authToken")
+                .get()
+                .build()
+
+            val fileId = client.newCall(searchRequest).execute().use { response ->
+                if (response.isSuccessful) {
+                    val body = response.body?.string()
+                    val listResponse = gson.fromJson(body, DriveFileListResponse::class.java)
+                    listResponse?.files?.firstOrNull()?.id
+                } else {
+                    null
+                }
+            } ?: return@withContext null
+
+            val downloadUrl = "https://www.googleapis.com/drive/v3/files/$fileId?alt=media"
+            val downloadRequest = Request.Builder()
+                .url(downloadUrl)
+                .header("Authorization", "Bearer $authToken")
+                .get()
+                .build()
+
+            client.newCall(downloadRequest).execute().use { response ->
+                if (response.isSuccessful) {
+                    response.body?.string()
+                } else {
+                    null
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Could not download json file $name: ${e.message}")
+            null
         }
     }
 }

@@ -135,5 +135,37 @@ object UploadRecordManager {
 
         updatedManifest
     }
+
+    /**
+     * Attempts to restore records from Google Drive if the local persistent file is missing or empty
+     * (e.g. after a factory reset or switching to a new phone).
+     */
+    suspend fun syncFromDriveIfMissing(
+        context: Context,
+        authToken: String,
+        parentFolderId: String?,
+        driveService: GoogleDriveService
+    ): UploadRecordManifest = withContext(Dispatchers.IO) {
+        val local = loadLocalRecords(context)
+        if (local.records.isNotEmpty()) return@withContext local
+
+        try {
+            val json = driveService.downloadJsonFile(authToken, RECORD_FILE_NAME, parentFolderId)
+            if (!json.isNullOrBlank()) {
+                val cloudManifest = gson.fromJson(json, UploadRecordManifest::class.java)
+                if (cloudManifest != null && cloudManifest.records.isNotEmpty()) {
+                    val file = getPublicRecordsFile(context)
+                    file.bufferedWriter(Charsets.UTF_8).use { writer ->
+                        gson.toJson(cloudManifest, writer)
+                    }
+                    Log.i(TAG, "Successfully restored ${cloudManifest.records.size} upload records from Google Drive!")
+                    return@withContext cloudManifest
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Could not restore records from Google Drive: ${e.message}")
+        }
+        local
+    }
 }
 

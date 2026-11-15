@@ -55,7 +55,29 @@ class MediaRepositoryImpl(
 
     override suspend fun scanDeviceCameraMedia(): List<MediaItem> = withContext(Dispatchers.IO) {
         val existingUris = mediaDao.getAllLocalUris().toHashSet()
-        val persistentManifest = com.cloudora.core.storage.UploadRecordManager.loadLocalRecords(context)
+        val persistentManifest = com.cloudora.core.storage.UploadRecordManager.loadLocalRecords(context).let { manifest ->
+            if (manifest.records.isEmpty()) {
+                // If local records file is missing (e.g. fresh install or wiped device), try restoring from connected Google Drive
+                try {
+                    val connected = accountDao.getAllAccounts().firstOrNull { it.connectionStatus == com.cloudora.domain.model.ConnectionStatus.CONNECTED.name }
+                    if (connected != null) {
+                        val tokenStorage = com.cloudora.core.security.SecureTokenStorage(context)
+                        val token = tokenStorage.getAccountToken(connected.accountId)
+                        val folderId = tokenStorage.getFolderId(connected.accountId)
+                        if (!token.isNullOrBlank()) {
+                            com.cloudora.core.storage.UploadRecordManager.syncFromDriveIfMissing(
+                                context = context,
+                                authToken = token,
+                                parentFolderId = folderId,
+                                driveService = com.cloudora.data.remote.GoogleDriveServiceImpl()
+                            )
+                        } else manifest
+                    } else manifest
+                } catch (e: Exception) {
+                    manifest
+                }
+            } else manifest
+        }
         val persistentUploadedMap = persistentManifest.records.associateBy { it.fileName }
         val buffer = ArrayList<MediaEntity>(500)
 

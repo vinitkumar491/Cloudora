@@ -44,6 +44,11 @@ class FakeDriveService(
         jsonContent: String,
         parentFolderId: String?
     ): DriveFile = DriveFile(id = "json_file_1", name = name, mimeType = "application/json")
+    override suspend fun downloadJsonFile(
+        authToken: String,
+        name: String,
+        parentFolderId: String?
+    ): String? = null
 }
 
 class FakeTokenStorage(
