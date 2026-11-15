@@ -9,6 +9,8 @@ interface MediaRepository {
     suspend fun getAllMedia(): List<MediaItem>
     fun getRecentMediaFlow(limit: Int = 10): Flow<List<MediaItem>>
     suspend fun getMediaById(mediaId: String): MediaItem?
+    suspend fun getUnbackedMediaBatch(limit: Int): List<MediaItem>
+    suspend fun getUnbackedMediaCount(): Int
     suspend fun scanDeviceCameraMedia(): List<MediaItem>
     fun getEligibleForCleanupFlow(): Flow<CleanupEligibility>
     suspend fun getEligibleForCleanup(): CleanupEligibility

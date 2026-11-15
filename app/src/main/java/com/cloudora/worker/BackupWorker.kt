@@ -62,19 +62,15 @@ class BackupWorker(
         val googleAuthManager = GoogleAuthManager(applicationContext)
 
         val targetUploadId = inputData.getString(KEY_UPLOAD_ID)
-        val allQueued = if (targetUploadId != null) {
-            uploadDao.getQueuedUploads().filter { it.uploadId == targetUploadId }
+        val queuedUploads = if (targetUploadId != null) {
+            uploadDao.getQueuedUploads(100).filter { it.uploadId == targetUploadId }
         } else {
-            uploadDao.getQueuedUploads()
+            uploadDao.getQueuedUploads(BATCH_SIZE)
         }
 
-        if (allQueued.isEmpty()) {
+        if (queuedUploads.isEmpty()) {
             return@withContext Result.success()
         }
-
-        // Process in batches of at most BATCH_SIZE (100 files)
-        val queuedUploads = allQueued.take(BATCH_SIZE)
-        val hasMoreInQueue = allQueued.size > queuedUploads.size
 
         var anyFailed = false
         val uploadedBatchRecords = mutableListOf<com.cloudora.core.storage.UploadRecord>()
@@ -265,9 +261,38 @@ class BackupWorker(
             }
         }
 
-        // If there are more queued items in the backlog (e.g. 200,000 files), chain the next batch of 100
-        if (hasMoreInQueue) {
-            Log.i(TAG, "Completed batch of ${queuedUploads.size} files. Chaining next batch of $BATCH_SIZE files...")
+        // 1. Clean up completed upload entries to prevent uploads table from growing unbounded
+        try {
+            uploadDao.clearCompleted()
+        } catch (e: Exception) {
+            Log.w(TAG, "Error clearing completed uploads: ${e.message}")
+        }
+
+        // 2. Replenish queue from unbacked media when queue level is low (< 100 items)
+        val remainingInQueue = uploadDao.getQueuedUploadsCount()
+        if (remainingInQueue < 100 && !com.cloudora.core.config.AppConfig.IS_DEVELOPMENT_MODE) {
+            val unbackedBatch = mediaDao.getUnbackedMediaBatch(500)
+            if (unbackedBatch.isNotEmpty()) {
+                val newEntities = unbackedBatch.map { item ->
+                    com.cloudora.data.local.entity.UploadEntity(
+                        uploadId = "up_" + java.util.UUID.randomUUID().toString().take(10),
+                        mediaId = item.mediaId,
+                        fileName = item.fileName,
+                        fileSize = item.fileSize,
+                        uploadStatus = com.cloudora.domain.model.UploadStatus.QUEUED.name,
+                        progressPercent = 0,
+                        uploadStartedAt = System.currentTimeMillis()
+                    )
+                }
+                uploadDao.insertAll(newEntities)
+                Log.i(TAG, "Replenished queue with ${newEntities.size} items from unbacked media.")
+            }
+        }
+
+        // 3. If there are more queued items (e.g. 100,000+ files), chain the next batch of 100
+        val totalPending = uploadDao.getQueuedUploadsCount()
+        if (totalPending > 0) {
+            Log.i(TAG, "Completed batch of ${queuedUploads.size} files. $totalPending files remaining. Chaining next batch...")
             scheduleBatchedBackup(applicationContext)
         }
 

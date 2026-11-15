@@ -67,6 +67,8 @@ class FakeMediaRepository : MediaRepository {
     override suspend fun getAllMedia(): List<MediaItem> = mediaStore
     override fun getRecentMediaFlow(limit: Int): Flow<List<MediaItem>> = flowOf(mediaStore.take(limit))
     override suspend fun getMediaById(mediaId: String): MediaItem? = mediaStore.find { it.mediaId == mediaId }
+    override suspend fun getUnbackedMediaBatch(limit: Int): List<MediaItem> = mediaStore.filter { it.backupStatus == BackupStatus.LOCAL_ONLY || it.backupStatus == BackupStatus.FAILED }.take(limit)
+    override suspend fun getUnbackedMediaCount(): Int = mediaStore.count { it.backupStatus == BackupStatus.LOCAL_ONLY || it.backupStatus == BackupStatus.FAILED }
     override suspend fun scanDeviceCameraMedia(): List<MediaItem> = mediaStore
     override fun getEligibleForCleanupFlow(): Flow<CleanupEligibility> = flowOf(CleanupEligibility())
     override suspend fun getEligibleForCleanup(): CleanupEligibility = CleanupEligibility()

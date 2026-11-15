@@ -13,11 +13,17 @@ interface UploadDao {
     @Query("SELECT * FROM uploads ORDER BY uploadStartedAt DESC, uploadId DESC")
     fun getAllUploadsFlow(): Flow<List<UploadEntity>>
 
-    @Query("SELECT * FROM uploads WHERE uploadStatus IN ('QUEUED', 'IN_PROGRESS') ORDER BY uploadStartedAt ASC")
+    @Query("SELECT * FROM uploads WHERE uploadStatus IN ('QUEUED', 'IN_PROGRESS') ORDER BY uploadStartedAt ASC LIMIT 100")
     fun getActiveUploadsFlow(): Flow<List<UploadEntity>>
 
-    @Query("SELECT * FROM uploads WHERE uploadStatus = 'QUEUED' ORDER BY uploadStartedAt ASC")
-    suspend fun getQueuedUploads(): List<UploadEntity>
+    @Query("SELECT COUNT(*) FROM uploads WHERE uploadStatus IN ('QUEUED', 'IN_PROGRESS')")
+    fun getActiveUploadsCountFlow(): Flow<Int>
+
+    @Query("SELECT * FROM uploads WHERE uploadStatus = 'QUEUED' ORDER BY uploadStartedAt ASC LIMIT :limit")
+    suspend fun getQueuedUploads(limit: Int = 100): List<UploadEntity>
+
+    @Query("SELECT COUNT(*) FROM uploads WHERE uploadStatus = 'QUEUED'")
+    suspend fun getQueuedUploadsCount(): Int
 
     @Query("SELECT * FROM uploads WHERE uploadStatus = 'FAILED'")
     suspend fun getFailedUploads(): List<UploadEntity>

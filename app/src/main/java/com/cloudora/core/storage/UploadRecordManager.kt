@@ -50,14 +50,15 @@ object UploadRecordManager {
     }
 
     /**
-     * Reads existing records from the persistent public storage file.
+     * Reads existing records from the persistent public storage file using a buffered stream.
      */
     fun loadLocalRecords(context: Context): UploadRecordManifest {
         return try {
             val file = getPublicRecordsFile(context)
             if (file.exists() && file.length() > 0) {
-                val json = file.readText()
-                gson.fromJson(json, UploadRecordManifest::class.java) ?: UploadRecordManifest()
+                file.bufferedReader(Charsets.UTF_8).use { reader ->
+                    gson.fromJson(reader, UploadRecordManifest::class.java) ?: UploadRecordManifest()
+                }
             } else {
                 UploadRecordManifest()
             }
@@ -82,7 +83,7 @@ object UploadRecordManager {
             return@withContext loadLocalRecords(context)
         }
 
-        // 1. Merge with existing local records (avoid duplicates by driveFileId or fileName)
+        // 1. Merge with existing local records (avoid duplicates by driveFileId)
         val currentManifest = loadLocalRecords(context)
         val existingMap = currentManifest.records.associateBy { it.driveFileId }.toMutableMap()
         
@@ -100,27 +101,33 @@ object UploadRecordManager {
             records = allRecords
         )
 
-        val jsonString = gson.toJson(updatedManifest)
-
-        // 2. Save to Public Documents (survives app uninstall)
+        // 2. Save to Public Documents (survives app uninstall) using a streaming writer
         try {
             val file = getPublicRecordsFile(context)
-            file.writeText(jsonString)
+            file.bufferedWriter(Charsets.UTF_8).use { writer ->
+                gson.toJson(updatedManifest, writer)
+            }
             Log.i(TAG, "Saved ${allRecords.size} records to persistent public storage: ${file.absolutePath}")
         } catch (e: Exception) {
             Log.e(TAG, "Failed to write persistent local records file: ${e.message}", e)
         }
 
-        // 3. Sync to Google Drive inside the user's Cloudora folder (survives phone wiping/uninstall)
+        // 3. Sync to Google Drive inside the user's Cloudora folder
         if (!authToken.isNullOrBlank() && !parentFolderId.isNullOrBlank() && driveService != null) {
             try {
-                driveService.uploadOrUpdateJsonFile(
-                    authToken = authToken,
-                    name = RECORD_FILE_NAME,
-                    jsonContent = jsonString,
-                    parentFolderId = parentFolderId
-                )
-                Log.i(TAG, "Successfully synced cloud backup manifest to Google Drive folder ($parentFolderId)")
+                // To conserve memory and network when handling 100,000+ files,
+                // sync to Google Drive every batch when < 2000 files, or periodically every 500 files for huge manifests
+                val shouldSyncDrive = allRecords.size <= 2000 || (allRecords.size % 500 < newRecords.size)
+                if (shouldSyncDrive) {
+                    val jsonString = gson.toJson(updatedManifest)
+                    driveService.uploadOrUpdateJsonFile(
+                        authToken = authToken,
+                        name = RECORD_FILE_NAME,
+                        jsonContent = jsonString,
+                        parentFolderId = parentFolderId
+                    )
+                    Log.i(TAG, "Successfully synced cloud backup manifest to Google Drive folder ($parentFolderId)")
+                }
             } catch (e: Exception) {
                 Log.w(TAG, "Could not sync records file to Google Drive: ${e.message}")
             }

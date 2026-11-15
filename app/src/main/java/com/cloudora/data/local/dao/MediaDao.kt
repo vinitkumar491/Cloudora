@@ -94,6 +94,22 @@ interface MediaDao {
     """)
     suspend fun clearMultipleCloudBackup(mediaIds: List<String>)
 
+    @Query("""
+        SELECT * FROM media 
+        WHERE backupStatus IN ('LOCAL_ONLY', 'FAILED') 
+        AND localDeletionStatus = 'EXISTS'
+        ORDER BY createdAt DESC 
+        LIMIT :limit
+    """)
+    suspend fun getUnbackedMediaBatch(limit: Int): List<MediaEntity>
+
+    @Query("""
+        SELECT COUNT(*) FROM media 
+        WHERE backupStatus IN ('LOCAL_ONLY', 'FAILED') 
+        AND localDeletionStatus = 'EXISTS'
+    """)
+    suspend fun getUnbackedMediaCount(): Int
+
     @Query("DELETE FROM media WHERE mediaId = :mediaId")
     suspend fun deleteById(mediaId: String)
 }

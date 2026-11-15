@@ -193,7 +193,16 @@ class MediaRepositoryImpl(
             buffer.clear()
         }
 
-        getAllMedia()
+        // Return a lightweight slice instead of querying all 100,000+ items into memory
+        mediaDao.getUnbackedMediaBatch(100).map { it.toDomain() }
+    }
+
+    override suspend fun getUnbackedMediaBatch(limit: Int): List<MediaItem> = withContext(Dispatchers.IO) {
+        mediaDao.getUnbackedMediaBatch(limit).map { it.toDomain() }
+    }
+
+    override suspend fun getUnbackedMediaCount(): Int = withContext(Dispatchers.IO) {
+        mediaDao.getUnbackedMediaCount()
     }
 
     override fun getEligibleForCleanupFlow(): Flow<CleanupEligibility> {

@@ -70,33 +70,43 @@ class CameraScanWorker(
                 return@withContext Result.success()
             }
 
-            // Step 1: Scan camera media from device
-            val scannedMedia = container.mediaRepository.scanDeviceCameraMedia()
+            // Step 1: Scan camera and device media into database
+            container.mediaRepository.scanDeviceCameraMedia()
 
-            // Step 2: Filter media that is not yet backed up
-            val unbackedMedia = scannedMedia.filter { item ->
-                item.backupStatus == BackupStatus.LOCAL_ONLY || item.backupStatus == BackupStatus.FAILED
-            }.filter { item ->
-                when (item.mediaType) {
-                    MediaType.IMAGE -> settings.backupPhotos
-                    MediaType.VIDEO -> settings.backupVideos
-                    else -> true
+            // Step 2: Keep the active upload queue bounded (buffer at most 500 queued items at a time)
+            // This prevents SQLite CursorWindow crashes and OutOfMemoryError when handling 100,000+ files.
+            val database = com.cloudora.data.local.CloudoraDatabase.getInstance(applicationContext)
+            val uploadDao = database.uploadDao()
+            val currentQueued = uploadDao.getQueuedUploadsCount()
+            val maxQueueTarget = 500
+            val neededToQueue = (maxQueueTarget - currentQueued).coerceAtLeast(0)
+
+            if (neededToQueue > 0) {
+                val batchLimit = if (AppConfig.IS_DEVELOPMENT_MODE) {
+                    AppConfig.DEV_MAX_FILES_TO_UPLOAD
+                } else {
+                    neededToQueue
                 }
-            }.sortedByDescending { it.createdAt }
 
-            // Step 3: Apply Dev Mode limit (4-5 files) or upload all in production mode
-            val itemsToQueue = if (AppConfig.IS_DEVELOPMENT_MODE) {
-                Log.i(TAG, "Development mode active: limiting auto-upload to ${AppConfig.DEV_MAX_FILES_TO_UPLOAD} camera files.")
-                unbackedMedia.take(AppConfig.DEV_MAX_FILES_TO_UPLOAD)
+                val unbackedBatch = container.mediaRepository.getUnbackedMediaBatch(batchLimit)
+                    .filter { item ->
+                        when (item.mediaType) {
+                            MediaType.IMAGE -> settings.backupPhotos
+                            MediaType.VIDEO -> settings.backupVideos
+                            else -> true
+                        }
+                    }
+
+                if (unbackedBatch.isNotEmpty()) {
+                    val queuedCount = container.backupRepository.queueBatchMediaForUpload(unbackedBatch)
+                    Log.i(TAG, "Successfully queued $queuedCount media files for automatic backup (queue size: ${currentQueued + queuedCount}).")
+                } else {
+                    Log.d(TAG, "All media files are already backed up or queued.")
+                }
             } else {
-                Log.i(TAG, "Production mode active: uploading all ${unbackedMedia.size} camera files in batches of ${BackupWorker.BATCH_SIZE}.")
-                unbackedMedia
+                Log.d(TAG, "Upload queue already has $currentQueued active items; skipping replenishment.")
             }
 
-            // Step 4: Queue items in batch
-            val queuedCount = container.backupRepository.queueBatchMediaForUpload(itemsToQueue)
-
-            Log.i(TAG, "Successfully queued $queuedCount camera media files for automatic backup in batches of ${BackupWorker.BATCH_SIZE}.")
             Result.success()
         } catch (e: Exception) {
             Log.e(TAG, "Error during automatic camera scan and upload: ${e.message}", e)
