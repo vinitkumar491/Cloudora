@@ -37,14 +37,14 @@ class DashboardViewModel(
         container.accountRepository.getAccountsFlow(),
         container.mediaRepository.getRecentMediaFlow(limit = 8),
         container.mediaRepository.getEligibleForCleanupFlow(),
-        container.backupRepository.getActiveUploadsFlow()
-    ) { storage, accounts, recentMedia, cleanup, activeUploads ->
+        container.backupRepository.getPendingUploadsCountFlow()
+    ) { storage, accounts, recentMedia, cleanup, pendingUploads ->
         DashboardUiState(
             storageSummary = storage,
             accounts = accounts,
             recentMedia = recentMedia,
             cleanupEligibility = cleanup,
-            activeUploadsCount = activeUploads.size,
+            activeUploadsCount = pendingUploads,
             isRefreshing = _isRefreshing.value
         )
     }.stateIn(

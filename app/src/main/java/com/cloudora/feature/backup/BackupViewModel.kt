@@ -6,9 +6,11 @@ import androidx.lifecycle.viewModelScope
 import com.cloudora.core.di.AppContainer
 import com.cloudora.domain.model.UploadQueueItem
 import com.cloudora.domain.model.UploadStatus
+import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.sample
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -17,15 +19,23 @@ data class BackupUiState(
     val queuedUploads: List<UploadQueueItem> = emptyList(),
     val completedUploads: List<UploadQueueItem> = emptyList(),
     val failedUploads: List<UploadQueueItem> = emptyList(),
-    val isPaused: Boolean = false
+    val isPaused: Boolean = false,
+    /** Real total of queued + in-progress uploads (the lists above are capped for memory). */
+    val pendingCount: Int = 0
 )
 
 class BackupViewModel(
     private val container: AppContainer
 ) : ViewModel() {
 
-    val uiState: StateFlow<BackupUiState> = container.backupRepository.getAllUploadsFlow()
-        .combine(container.settingsRepository.getBackupPreferencesFlow()) { uploads, prefs ->
+    // sample(): while uploading, rows change many times a second. Refresh the UI at most
+    // every 500 ms instead of re-querying and recomposing on every single change.
+    @OptIn(FlowPreview::class)
+    val uiState: StateFlow<BackupUiState> = combine(
+        container.backupRepository.getAllUploadsFlow().sample(500),
+        container.backupRepository.getPendingUploadsCountFlow().sample(500),
+        container.settingsRepository.getBackupPreferencesFlow()
+    ) { uploads, pendingCount, _ ->
             val active = uploads.filter { it.uploadStatus == UploadStatus.IN_PROGRESS }
             val queued = uploads.filter { it.uploadStatus == UploadStatus.QUEUED }
             val completed = uploads.filter { it.uploadStatus == UploadStatus.COMPLETED }
@@ -37,7 +47,8 @@ class BackupViewModel(
                 queuedUploads = queued,
                 completedUploads = completed,
                 failedUploads = failed,
-                isPaused = isPaused
+                isPaused = isPaused,
+                pendingCount = pendingCount
             )
         }.stateIn(
             scope = viewModelScope,

@@ -99,7 +99,7 @@ interface MediaDao {
         WHERE backupStatus IN ('LOCAL_ONLY', 'FAILED') 
         AND localDeletionStatus = 'EXISTS'
         AND mediaId NOT IN (SELECT mediaId FROM uploads WHERE uploadStatus IN ('QUEUED', 'IN_PROGRESS'))
-        ORDER BY createdAt DESC 
+        ORDER BY createdAt ASC 
         LIMIT :limit
     """)
     suspend fun getUnbackedMediaBatch(limit: Int): List<MediaEntity>

@@ -67,7 +67,7 @@ fun BackupScreen(
 ) {
     val uiState by viewModel.uiState.collectAsState()
     var selectedTab by remember { mutableStateOf(0) }
-    val tabs = listOf("Queue (${uiState.queuedUploads.size + uiState.activeUploads.size})", "Completed (${uiState.completedUploads.size})", "Failed (${uiState.failedUploads.size})")
+    val tabs = listOf("Queue (${uiState.pendingCount})", "Completed (${uiState.completedUploads.size})", "Failed (${uiState.failedUploads.size})")
 
     Column(
         modifier = modifier

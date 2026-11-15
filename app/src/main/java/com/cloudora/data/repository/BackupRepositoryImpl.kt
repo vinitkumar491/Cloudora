@@ -17,7 +17,10 @@ import com.cloudora.domain.model.UploadStatus
 import com.cloudora.domain.repository.BackupRepository
 import com.cloudora.worker.BackupWorker
 import kotlinx.coroutines.Dispatchers
+import android.util.Log
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import java.util.UUID
@@ -35,17 +38,37 @@ class BackupRepositoryImpl(
             val accountMap = accountDao.getAllAccounts().associate { it.accountId to it.email }
             entities.map { it.toDomain(it.accountId?.let { id -> accountMap[id] }) }
         }
+            .flowOn(Dispatchers.Default)
+            .catch { e ->
+                // A DB read error must never crash the UI thread.
+                Log.e("BackupRepository", "getAllUploadsFlow failed: ${e.message}", e)
+                emit(emptyList())
+            }
     }
+
+    override fun getPendingUploadsCountFlow(): Flow<Int> =
+        uploadDao.getActiveUploadsCountFlow()
+            .catch { e ->
+                Log.e("BackupRepository", "getPendingUploadsCountFlow failed: ${e.message}", e)
+                emit(0)
+            }
 
     override fun getActiveUploadsFlow(): Flow<List<UploadQueueItem>> {
         return uploadDao.getActiveUploadsFlow().map { entities ->
             val accountMap = accountDao.getAllAccounts().associate { it.accountId to it.email }
             entities.map { it.toDomain(it.accountId?.let { id -> accountMap[id] }) }
         }
+            .flowOn(Dispatchers.Default)
+            .catch { e ->
+                Log.e("BackupRepository", "getActiveUploadsFlow failed: ${e.message}", e)
+                emit(emptyList())
+            }
     }
 
     override suspend fun queueMediaForUpload(mediaId: String, fileName: String, fileSize: Long): String =
         withContext(Dispatchers.IO) {
+            val mediaEntity = mediaDao.getMediaById(mediaId)
+            val creationTime = mediaEntity?.createdAt?.takeIf { it > 0 } ?: System.currentTimeMillis()
             val uploadId = "up_" + UUID.randomUUID().toString().take(10)
             val entity = UploadEntity(
                 uploadId = uploadId,
@@ -54,7 +77,7 @@ class BackupRepositoryImpl(
                 fileSize = fileSize,
                 uploadStatus = UploadStatus.QUEUED.name,
                 progressPercent = 0,
-                uploadStartedAt = System.currentTimeMillis()
+                uploadStartedAt = creationTime
             )
             uploadDao.insertOrUpdate(entity)
             BackupWorker.scheduleBatchedBackup(context)
@@ -65,7 +88,9 @@ class BackupRepositoryImpl(
         withContext(Dispatchers.IO) {
             if (items.isEmpty()) return@withContext 0
 
-            val entities = items.map { item ->
+            // Order by oldest photo/video first so oldest media upload first
+            val sortedItems = items.sortedBy { it.createdAt }
+            val entities = sortedItems.map { item ->
                 UploadEntity(
                     uploadId = "up_" + UUID.randomUUID().toString().take(10),
                     mediaId = item.mediaId,
@@ -73,7 +98,7 @@ class BackupRepositoryImpl(
                     fileSize = item.fileSize,
                     uploadStatus = UploadStatus.QUEUED.name,
                     progressPercent = 0,
-                    uploadStartedAt = System.currentTimeMillis()
+                    uploadStartedAt = if (item.createdAt > 0) item.createdAt else System.currentTimeMillis()
                 )
             }
 
@@ -107,18 +132,14 @@ class BackupRepositoryImpl(
     override suspend fun retryUpload(uploadId: String) {
         withContext(Dispatchers.IO) {
             uploadDao.retryUpload(uploadId)
-            val workRequest = OneTimeWorkRequestBuilder<BackupWorker>()
-                .setInputData(workDataOf(BackupWorker.KEY_UPLOAD_ID to uploadId))
-                .build()
-            WorkManager.getInstance(context).enqueue(workRequest)
+            BackupWorker.scheduleBatchedBackup(context)
         }
     }
 
     override suspend fun retryAllFailed() {
         withContext(Dispatchers.IO) {
             uploadDao.retryAllFailed()
-            val workRequest = OneTimeWorkRequestBuilder<BackupWorker>().build()
-            WorkManager.getInstance(context).enqueue(workRequest)
+            BackupWorker.scheduleBatchedBackup(context)
         }
     }
 
@@ -132,8 +153,7 @@ class BackupRepositoryImpl(
     override suspend fun resumeAllUploads() {
         withContext(Dispatchers.IO) {
             uploadDao.resumeAllPaused()
-            val workRequest = OneTimeWorkRequestBuilder<BackupWorker>().build()
-            WorkManager.getInstance(context).enqueue(workRequest)
+            BackupWorker.scheduleBatchedBackup(context)
         }
     }
 

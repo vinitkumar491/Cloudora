@@ -67,7 +67,7 @@ class FakeMediaRepository : MediaRepository {
     override suspend fun getAllMedia(): List<MediaItem> = mediaStore
     override fun getRecentMediaFlow(limit: Int): Flow<List<MediaItem>> = flowOf(mediaStore.take(limit))
     override suspend fun getMediaById(mediaId: String): MediaItem? = mediaStore.find { it.mediaId == mediaId }
-    override suspend fun getUnbackedMediaBatch(limit: Int): List<MediaItem> = mediaStore.filter { it.backupStatus == BackupStatus.LOCAL_ONLY || it.backupStatus == BackupStatus.FAILED }.take(limit)
+    override suspend fun getUnbackedMediaBatch(limit: Int): List<MediaItem> = mediaStore.filter { it.backupStatus == BackupStatus.LOCAL_ONLY || it.backupStatus == BackupStatus.FAILED }.sortedBy { it.createdAt }.take(limit)
     override suspend fun getUnbackedMediaCount(): Int = mediaStore.count { it.backupStatus == BackupStatus.LOCAL_ONLY || it.backupStatus == BackupStatus.FAILED }
     override suspend fun scanDeviceCameraMedia(): List<MediaItem> = mediaStore
     override fun getEligibleForCleanupFlow(): Flow<CleanupEligibility> = flowOf(CleanupEligibility())
@@ -363,5 +363,31 @@ class FreeUpStorageIntegrityTest {
         assertFalse("Newest item must not be included in oldest 1000 cleanup", selectedIds.contains("media_1500"))
         assertFalse("1001th item must not be included", selectedIds.contains("media_1001"))
         assertTrue("Oldest item must be included", selectedIds.contains("media_1"))
+    }
+
+    @Test
+    fun testUnbackedMediaBatchOrdersOldestFirst() = runBlocking {
+        val fakeRepo = FakeMediaRepository()
+        val items = (1..50).map { i ->
+            MediaItem(
+                mediaId = "media_$i",
+                fileName = "photo_$i.jpg",
+                mimeType = "image/jpeg",
+                fileSize = 1024L,
+                backupStatus = BackupStatus.LOCAL_ONLY,
+                createdAt = (50 - i + 1) * 1000L // Reverse order so media_1 is newest (50000ms) and media_50 is oldest (1000ms)
+            )
+        }
+        items.forEach { fakeRepo.updateMedia(it) }
+
+        val batch = fakeRepo.getUnbackedMediaBatch(10)
+        assertEquals(10, batch.size)
+        // First item must be the oldest one (media_50 with createdAt = 1000L)
+        assertEquals("media_50", batch.first().mediaId)
+        assertEquals(1000L, batch.first().createdAt)
+        // Check strictly ascending order of createdAt
+        for (idx in 0 until batch.size - 1) {
+            assertTrue("Batch must be strictly ascending by createdAt", batch[idx].createdAt <= batch[idx + 1].createdAt)
+        }
     }
 }
