@@ -91,8 +91,9 @@ dependencies {
     // Security & Keystore
     implementation("androidx.security:security-crypto:1.1.0-alpha06")
 
-    // Image loading with Coil
+    // Image and video thumbnail loading with Coil
     implementation("io.coil-kt:coil-compose:2.7.0")
+    implementation("io.coil-kt:coil-video:2.7.0")
 
     // Networking (Retrofit, OkHttp, Moshi/Gson)
     implementation("com.squareup.okhttp3:okhttp:4.12.0")

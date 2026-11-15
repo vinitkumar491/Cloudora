@@ -57,25 +57,33 @@ class BackupRepositoryImpl(
                 uploadStartedAt = System.currentTimeMillis()
             )
             uploadDao.insertOrUpdate(entity)
-
-            // Trigger WorkManager job
-            val constraints = Constraints.Builder()
-                .setRequiredNetworkType(NetworkType.CONNECTED)
-                .build()
-
-            val workRequest = OneTimeWorkRequestBuilder<BackupWorker>()
-                .setConstraints(constraints)
-                .setInputData(workDataOf(BackupWorker.KEY_UPLOAD_ID to uploadId, BackupWorker.KEY_MEDIA_ID to mediaId))
-                .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 15, TimeUnit.SECONDS)
-                .build()
-
-            WorkManager.getInstance(context).enqueueUniqueWork(
-                "backup_$uploadId",
-                ExistingWorkPolicy.REPLACE,
-                workRequest
-            )
-
+            BackupWorker.scheduleBatchedBackup(context)
             uploadId
+        }
+
+    override suspend fun queueBatchMediaForUpload(items: List<com.cloudora.domain.model.MediaItem>): Int =
+        withContext(Dispatchers.IO) {
+            if (items.isEmpty()) return@withContext 0
+
+            val entities = items.map { item ->
+                UploadEntity(
+                    uploadId = "up_" + UUID.randomUUID().toString().take(10),
+                    mediaId = item.mediaId,
+                    fileName = item.fileName,
+                    fileSize = item.fileSize,
+                    uploadStatus = UploadStatus.QUEUED.name,
+                    progressPercent = 0,
+                    uploadStartedAt = System.currentTimeMillis()
+                )
+            }
+
+            // Chunk inserts into batches of 500 to keep database performance optimal
+            entities.chunked(500).forEach { chunk ->
+                uploadDao.insertAll(chunk)
+            }
+
+            BackupWorker.scheduleBatchedBackup(context)
+            entities.size
         }
 
     override suspend fun updateUploadProgress(uploadId: String, progress: Int) {

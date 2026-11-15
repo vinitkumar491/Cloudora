@@ -225,7 +225,7 @@ fun GalleryScreen(
                     modifier = Modifier.fillMaxSize()
                 ) {
                     uiState.filteredGroups.forEach { group ->
-                        item(span = { GridItemSpan(3) }) {
+                        item(span = { GridItemSpan(3) }, key = "header_${group.monthYear}") {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -247,7 +247,11 @@ fun GalleryScreen(
                             }
                         }
 
-                        items(group.items, key = { it.mediaId }) { item ->
+                        items(
+                            items = group.items,
+                            key = { it.mediaId },
+                            contentType = { it.mediaType }
+                        ) { item ->
                             val isSelected = uiState.selectedItemIds.contains(item.mediaId)
                             GalleryGridItem(
                                 item = item,
@@ -811,8 +815,16 @@ private fun GalleryGridItem(
             )
     ) {
         if (!item.localMediaUri.isNullOrBlank() || !item.thumbnailUri.isNullOrBlank()) {
+            val context = LocalContext.current
+            val imageRequest = remember(item.localMediaUri, item.thumbnailUri) {
+                coil.request.ImageRequest.Builder(context)
+                    .data(item.localMediaUri ?: item.thumbnailUri)
+                    .crossfade(true)
+                    .size(300, 300)
+                    .build()
+            }
             AsyncImage(
-                model = item.localMediaUri ?: item.thumbnailUri,
+                model = imageRequest,
                 contentDescription = item.fileName,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()

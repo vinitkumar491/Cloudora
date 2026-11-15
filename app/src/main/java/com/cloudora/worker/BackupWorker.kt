@@ -31,6 +31,25 @@ class BackupWorker(
         const val KEY_UPLOAD_ID = "key_upload_id"
         const val KEY_MEDIA_ID = "key_media_id"
         const val TAG_BACKUP = "cloudora_backup_worker"
+        const val UNIQUE_BATCH_WORK = "cloudora_batched_backup_work"
+        const val BATCH_SIZE = 100
+
+        fun scheduleBatchedBackup(context: Context) {
+            val constraints = androidx.work.Constraints.Builder()
+                .setRequiredNetworkType(androidx.work.NetworkType.CONNECTED)
+                .build()
+
+            val workRequest = androidx.work.OneTimeWorkRequestBuilder<BackupWorker>()
+                .setConstraints(constraints)
+                .addTag(TAG_BACKUP)
+                .build()
+
+            androidx.work.WorkManager.getInstance(context).enqueueUniqueWork(
+                UNIQUE_BATCH_WORK,
+                androidx.work.ExistingWorkPolicy.KEEP,
+                workRequest
+            )
+        }
     }
 
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
@@ -43,15 +62,19 @@ class BackupWorker(
         val googleAuthManager = GoogleAuthManager(applicationContext)
 
         val targetUploadId = inputData.getString(KEY_UPLOAD_ID)
-        val queuedUploads = if (targetUploadId != null) {
+        val allQueued = if (targetUploadId != null) {
             uploadDao.getQueuedUploads().filter { it.uploadId == targetUploadId }
         } else {
             uploadDao.getQueuedUploads()
         }
 
-        if (queuedUploads.isEmpty()) {
+        if (allQueued.isEmpty()) {
             return@withContext Result.success()
         }
+
+        // Process in batches of at most BATCH_SIZE (100 files)
+        val queuedUploads = allQueued.take(BATCH_SIZE)
+        val hasMoreInQueue = allQueued.size > queuedUploads.size
 
         var anyFailed = false
 
@@ -204,6 +227,12 @@ class BackupWorker(
                 )
                 anyFailed = true
             }
+        }
+
+        // If there are more queued items in the backlog (e.g. 200,000 files), chain the next batch of 100
+        if (hasMoreInQueue) {
+            Log.i(TAG, "Completed batch of ${queuedUploads.size} files. Chaining next batch of $BATCH_SIZE files...")
+            scheduleBatchedBackup(applicationContext)
         }
 
         if (anyFailed && runAttemptCount < 3) {

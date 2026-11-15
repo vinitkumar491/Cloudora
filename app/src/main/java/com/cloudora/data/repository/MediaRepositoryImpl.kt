@@ -54,9 +54,10 @@ class MediaRepositoryImpl(
     }
 
     override suspend fun scanDeviceCameraMedia(): List<MediaItem> = withContext(Dispatchers.IO) {
-        val scannedItems = mutableListOf<MediaItem>()
+        val existingUris = mediaDao.getAllLocalUris().toHashSet()
+        val buffer = ArrayList<MediaEntity>(500)
 
-        // 1. Scan Images
+        // 1. Scan Images (ALL images on device)
         val imageProjection = arrayOf(
             MediaStore.Images.Media._ID,
             MediaStore.Images.Media.DISPLAY_NAME,
@@ -80,40 +81,45 @@ class MediaRepositoryImpl(
             val sizeCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.SIZE)
             val dateCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DATE_ADDED)
 
-            var count = 0
-            while (cursor.moveToNext() && count < 100) {
+            while (cursor.moveToNext()) {
                 val id = cursor.getLong(idCol)
+                val size = cursor.getLong(sizeCol)
+                if (size <= 0) continue
+
+                val contentUri = ContentUris.withAppendedId(imageUri, id)
+                val uriString = contentUri.toString()
+                if (existingUris.contains(uriString)) continue
+
                 val name = cursor.getString(nameCol) ?: "IMG_$id.jpg"
                 val mime = cursor.getString(mimeCol) ?: "image/jpeg"
-                val size = cursor.getLong(sizeCol)
                 val dateSec = cursor.getLong(dateCol)
-                val contentUri = ContentUris.withAppendedId(imageUri, id)
 
-                // Skip corrupted or 0-byte files
-                if (size <= 0) {
-                    continue
-                }
+                val newEntity = MediaEntity(
+                    mediaId = "local_img_$id",
+                    fileName = name,
+                    mimeType = mime,
+                    fileSize = size,
+                    sha256Checksum = null, // Defer checksum calculation until upload to ensure lag-free scanning of 200,000+ files
+                    localMediaUri = uriString,
+                    createdAt = if (dateSec > 0) dateSec * 1000L else System.currentTimeMillis()
+                )
+                existingUris.add(uriString)
+                buffer.add(newEntity)
 
-                val existing = mediaDao.getMediaByLocalUri(contentUri.toString())
-                if (existing == null) {
-                    val checksum = ChecksumUtil.calculateSha256(context, contentUri)
-                    val newItem = MediaItem(
-                        mediaId = "local_img_$id",
-                        fileName = name,
-                        mimeType = mime,
-                        fileSize = size,
-                        sha256Checksum = checksum,
-                        localMediaUri = contentUri.toString(),
-                        createdAt = if (dateSec > 0) dateSec * 1000L else System.currentTimeMillis()
-                    )
-                    scannedItems.add(newItem)
-                    mediaDao.insertOrUpdate(MediaEntity.fromDomain(newItem))
+                if (buffer.size >= 500) {
+                    mediaDao.insertAll(buffer)
+                    buffer.clear()
                 }
-                count++
             }
         }
 
-        // 2. Scan Videos
+        // Flush remaining images
+        if (buffer.isNotEmpty()) {
+            mediaDao.insertAll(buffer)
+            buffer.clear()
+        }
+
+        // 2. Scan Videos (ALL videos on device)
         val videoProjection = arrayOf(
             MediaStore.Video.Media._ID,
             MediaStore.Video.Media.DISPLAY_NAME,
@@ -137,37 +143,42 @@ class MediaRepositoryImpl(
             val sizeCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.SIZE)
             val dateCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.DATE_ADDED)
 
-            var count = 0
-            while (cursor.moveToNext() && count < 50) {
+            while (cursor.moveToNext()) {
                 val id = cursor.getLong(idCol)
+                val size = cursor.getLong(sizeCol)
+                if (size <= 0) continue
+
+                val contentUri = ContentUris.withAppendedId(videoUri, id)
+                val uriString = contentUri.toString()
+                if (existingUris.contains(uriString)) continue
+
                 val name = cursor.getString(nameCol) ?: "VID_$id.mp4"
                 val mime = cursor.getString(mimeCol) ?: "video/mp4"
-                val size = cursor.getLong(sizeCol)
                 val dateSec = cursor.getLong(dateCol)
-                val contentUri = ContentUris.withAppendedId(videoUri, id)
 
-                // Skip corrupted or 0-byte files
-                if (size <= 0) {
-                    continue
-                }
+                val newEntity = MediaEntity(
+                    mediaId = "local_vid_$id",
+                    fileName = name,
+                    mimeType = mime,
+                    fileSize = size,
+                    sha256Checksum = null,
+                    localMediaUri = uriString,
+                    createdAt = if (dateSec > 0) dateSec * 1000L else System.currentTimeMillis()
+                )
+                existingUris.add(uriString)
+                buffer.add(newEntity)
 
-                val existing = mediaDao.getMediaByLocalUri(contentUri.toString())
-                if (existing == null) {
-                    val checksum = ChecksumUtil.calculateSha256(context, contentUri)
-                    val newItem = MediaItem(
-                        mediaId = "local_vid_$id",
-                        fileName = name,
-                        mimeType = mime,
-                        fileSize = size,
-                        sha256Checksum = checksum,
-                        localMediaUri = contentUri.toString(),
-                        createdAt = if (dateSec > 0) dateSec * 1000L else System.currentTimeMillis()
-                    )
-                    scannedItems.add(newItem)
-                    mediaDao.insertOrUpdate(MediaEntity.fromDomain(newItem))
+                if (buffer.size >= 500) {
+                    mediaDao.insertAll(buffer)
+                    buffer.clear()
                 }
-                count++
             }
+        }
+
+        // Flush remaining videos
+        if (buffer.isNotEmpty()) {
+            mediaDao.insertAll(buffer)
+            buffer.clear()
         }
 
         getAllMedia()

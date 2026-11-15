@@ -28,6 +28,9 @@ interface MediaDao {
     @Query("SELECT * FROM media WHERE localMediaUri = :uri LIMIT 1")
     suspend fun getMediaByLocalUri(uri: String): MediaEntity?
 
+    @Query("SELECT localMediaUri FROM media WHERE localMediaUri IS NOT NULL")
+    suspend fun getAllLocalUris(): List<String>
+
     @Query("""
         SELECT * FROM media 
         WHERE localDeletionStatus = 'EXISTS' 

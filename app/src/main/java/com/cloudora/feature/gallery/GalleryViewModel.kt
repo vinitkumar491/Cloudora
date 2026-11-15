@@ -103,90 +103,92 @@ class GalleryViewModel(
         _isPerformingBatchAction,
         _statusMessage
     ) { params ->
-        @Suppress("UNCHECKED_CAST")
-        val mediaList = params[0] as List<MediaItem>
-        val filter = params[1] as GalleryFilter
-        val sort = params[2] as GallerySortOrder
-        val accountFilter = params[3] as String?
-        val query = params[4] as String
-        val selectedItem = params[5] as MediaItem?
-        val scanning = params[6] as Boolean
-        val selectionMode = params[7] as Boolean
-        val selectedIds = params[8] as Set<String>
-        val batchAction = params[9] as Boolean
-        val message = params[10] as String?
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            @Suppress("UNCHECKED_CAST")
+            val mediaList = params[0] as List<MediaItem>
+            val filter = params[1] as GalleryFilter
+            val sort = params[2] as GallerySortOrder
+            val accountFilter = params[3] as String?
+            val query = params[4] as String
+            val selectedItem = params[5] as MediaItem?
+            val scanning = params[6] as Boolean
+            val selectionMode = params[7] as Boolean
+            val selectedIds = params[8] as Set<String>
+            val batchAction = params[9] as Boolean
+            val message = params[10] as String?
 
-        // Extract list of accounts present in media
-        val accounts = mediaList
-            .mapNotNull { it.driveAccountEmail?.trim() }
-            .filter { it.isNotBlank() }
-            .distinct()
-            .sorted()
+            // Extract list of accounts present in media
+            val accounts = mediaList
+                .mapNotNull { it.driveAccountEmail?.trim() }
+                .filter { it.isNotBlank() }
+                .distinct()
+                .sorted()
 
-        // 1. Filtering
-        val filtered = mediaList.filter { item ->
-            // Filter by media type & backup status
-            val matchesFilter = when (filter) {
-                GalleryFilter.ALL -> true
-                GalleryFilter.PHOTOS -> item.mediaType == MediaType.IMAGE
-                GalleryFilter.VIDEOS -> item.mediaType == MediaType.VIDEO
-                GalleryFilter.BACKED_UP -> item.backupStatus == BackupStatus.BACKED_UP
-                GalleryFilter.LOCAL_ONLY -> item.backupStatus == BackupStatus.LOCAL_ONLY
+            // 1. Filtering
+            val filtered = mediaList.filter { item ->
+                // Filter by media type & backup status
+                val matchesFilter = when (filter) {
+                    GalleryFilter.ALL -> true
+                    GalleryFilter.PHOTOS -> item.mediaType == MediaType.IMAGE
+                    GalleryFilter.VIDEOS -> item.mediaType == MediaType.VIDEO
+                    GalleryFilter.BACKED_UP -> item.backupStatus == BackupStatus.BACKED_UP
+                    GalleryFilter.LOCAL_ONLY -> item.backupStatus == BackupStatus.LOCAL_ONLY
+                }
+
+                // Filter by selected drive account
+                val matchesAccount = if (accountFilter.isNullOrBlank()) {
+                    true
+                } else {
+                    item.driveAccountEmail.equals(accountFilter, ignoreCase = true)
+                }
+
+                // Filter by search query (filename or account)
+                val matchesQuery = if (query.isBlank()) {
+                    true
+                } else {
+                    item.fileName.contains(query, ignoreCase = true) ||
+                        (item.driveAccountEmail?.contains(query, ignoreCase = true) == true)
+                }
+
+                matchesFilter && matchesAccount && matchesQuery
             }
 
-            // Filter by selected drive account
-            val matchesAccount = if (accountFilter.isNullOrBlank()) {
-                true
-            } else {
-                item.driveAccountEmail.equals(accountFilter, ignoreCase = true)
+            // 2. Sorting (Room query already orders newest first; bypass redundant re-sort for 200,000 items)
+            val sorted = when (sort) {
+                GallerySortOrder.NEWEST_FIRST -> filtered
+                GallerySortOrder.OLDEST_FIRST -> filtered.sortedBy { it.createdAt }
+                GallerySortOrder.LARGEST_FIRST -> filtered.sortedByDescending { it.fileSize }
+                GallerySortOrder.SMALLEST_FIRST -> filtered.sortedBy { it.fileSize }
+                GallerySortOrder.NAME_A_TO_Z -> filtered.sortedBy { it.fileName.lowercase() }
             }
 
-            // Filter by search query (filename or account)
-            val matchesQuery = if (query.isBlank()) {
-                true
-            } else {
-                item.fileName.contains(query, ignoreCase = true) ||
-                    (item.driveAccountEmail?.contains(query, ignoreCase = true) == true)
-            }
+            // 3. Grouping by Month & Year for timeline
+            val groups = sorted
+                .groupBy { DateTimeUtils.formatMonthYear(it.createdAt) }
+                .map { (monthYear, items) ->
+                    GalleryGroup(monthYear = monthYear, items = items)
+                }
 
-            matchesFilter && matchesAccount && matchesQuery
+            val totalBytes = filtered.sumOf { it.fileSize }
+
+            GalleryUiState(
+                allMedia = mediaList,
+                filteredGroups = groups,
+                filteredCount = filtered.size,
+                totalSizeBytes = totalBytes,
+                selectedFilter = filter,
+                sortOrder = sort,
+                selectedAccountEmail = accountFilter,
+                availableAccounts = accounts,
+                searchQuery = query,
+                selectedMediaItem = selectedItem,
+                isScanning = scanning,
+                isSelectionMode = selectionMode,
+                selectedItemIds = selectedIds,
+                isPerformingBatchAction = batchAction,
+                statusMessage = message
+            )
         }
-
-        // 2. Sorting
-        val sorted = when (sort) {
-            GallerySortOrder.NEWEST_FIRST -> filtered.sortedByDescending { it.createdAt }
-            GallerySortOrder.OLDEST_FIRST -> filtered.sortedBy { it.createdAt }
-            GallerySortOrder.LARGEST_FIRST -> filtered.sortedByDescending { it.fileSize }
-            GallerySortOrder.SMALLEST_FIRST -> filtered.sortedBy { it.fileSize }
-            GallerySortOrder.NAME_A_TO_Z -> filtered.sortedBy { it.fileName.lowercase() }
-        }
-
-        // 3. Grouping by Month & Year for timeline
-        val groups = sorted
-            .groupBy { DateTimeUtils.formatMonthYear(it.createdAt) }
-            .map { (monthYear, items) ->
-                GalleryGroup(monthYear = monthYear, items = items)
-            }
-
-        val totalBytes = filtered.sumOf { it.fileSize }
-
-        GalleryUiState(
-            allMedia = mediaList,
-            filteredGroups = groups,
-            filteredCount = filtered.size,
-            totalSizeBytes = totalBytes,
-            selectedFilter = filter,
-            sortOrder = sort,
-            selectedAccountEmail = accountFilter,
-            availableAccounts = accounts,
-            searchQuery = query,
-            selectedMediaItem = selectedItem,
-            isScanning = scanning,
-            isSelectionMode = selectionMode,
-            selectedItemIds = selectedIds,
-            isPerformingBatchAction = batchAction,
-            statusMessage = message
-        )
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),
@@ -285,14 +287,8 @@ class GalleryViewModel(
                 val itemsToBackup = uiState.value.allMedia.filter {
                     selectedIds.contains(it.mediaId) && it.backupStatus != BackupStatus.BACKED_UP
                 }
-                for (item in itemsToBackup) {
-                    container.backupRepository.queueMediaForUpload(
-                        mediaId = item.mediaId,
-                        fileName = item.fileName,
-                        fileSize = item.fileSize
-                    )
-                }
-                _statusMessage.value = "Queued ${itemsToBackup.size} items for cloud backup"
+                val queuedCount = container.backupRepository.queueBatchMediaForUpload(itemsToBackup)
+                _statusMessage.value = "Queued $queuedCount items for cloud backup (uploading in batches of 100)"
                 clearSelection()
             } finally {
                 _isPerformingBatchAction.value = false

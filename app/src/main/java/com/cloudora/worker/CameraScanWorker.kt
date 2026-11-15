@@ -89,22 +89,14 @@ class CameraScanWorker(
                 Log.i(TAG, "Development mode active: limiting auto-upload to ${AppConfig.DEV_MAX_FILES_TO_UPLOAD} camera files.")
                 unbackedMedia.take(AppConfig.DEV_MAX_FILES_TO_UPLOAD)
             } else {
-                Log.i(TAG, "Production mode active: uploading all ${unbackedMedia.size} camera files.")
+                Log.i(TAG, "Production mode active: uploading all ${unbackedMedia.size} camera files in batches of ${BackupWorker.BATCH_SIZE}.")
                 unbackedMedia
             }
 
-            // Step 4: Queue items for upload
-            var queuedCount = 0
-            for (mediaItem in itemsToQueue) {
-                container.backupRepository.queueMediaForUpload(
-                    mediaId = mediaItem.mediaId,
-                    fileName = mediaItem.fileName,
-                    fileSize = mediaItem.fileSize
-                )
-                queuedCount++
-            }
+            // Step 4: Queue items in batch
+            val queuedCount = container.backupRepository.queueBatchMediaForUpload(itemsToQueue)
 
-            Log.i(TAG, "Successfully queued $queuedCount camera media files for automatic backup.")
+            Log.i(TAG, "Successfully queued $queuedCount camera media files for automatic backup in batches of ${BackupWorker.BATCH_SIZE}.")
             Result.success()
         } catch (e: Exception) {
             Log.e(TAG, "Error during automatic camera scan and upload: ${e.message}", e)
