@@ -38,6 +38,12 @@ class FakeDriveService(
     ): DriveFile = metadataResult ?: DriveFile("f1", name, mimeType)
     override suspend fun getFileMetadata(authToken: String, fileId: String): DriveFile? = metadataResult
     override suspend fun deleteFile(authToken: String, fileId: String): Boolean = true
+    override suspend fun uploadOrUpdateJsonFile(
+        authToken: String,
+        name: String,
+        jsonContent: String,
+        parentFolderId: String?
+    ): DriveFile = DriveFile(id = "json_file_1", name = name, mimeType = "application/json")
 }
 
 class FakeTokenStorage(

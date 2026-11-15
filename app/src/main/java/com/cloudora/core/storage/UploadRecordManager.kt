@@ -1,0 +1,132 @@
+package com.cloudora.core.storage
+
+import android.content.Context
+import android.os.Environment
+import android.util.Log
+import com.cloudora.data.remote.GoogleDriveService
+import com.google.gson.Gson
+import com.google.gson.reflect.TypeToken
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
+
+data class UploadRecord(
+    val mediaId: String,
+    val fileName: String,
+    val fileSize: Long,
+    val mimeType: String,
+    val driveFileId: String,
+    val driveAccountId: String,
+    val driveAccountEmail: String? = null,
+    val sha256Checksum: String? = null,
+    val uploadedAt: Long = System.currentTimeMillis()
+)
+
+data class UploadRecordManifest(
+    val app: String = "Cloudora",
+    val version: Int = 1,
+    val lastUpdated: Long = System.currentTimeMillis(),
+    val totalUploadedFiles: Int = 0,
+    val totalBytesUploaded: Long = 0L,
+    val records: List<UploadRecord> = emptyList()
+)
+
+object UploadRecordManager {
+    private const val TAG = "UploadRecordManager"
+    private const val RECORD_FILE_NAME = "cloudora_backup_records.json"
+    private val gson = Gson()
+
+    /**
+     * Resolves the persistent local records file on public external storage (Documents/Cloudora).
+     * On Android, files stored in public Documents are NOT deleted when the app is uninstalled.
+     */
+    private fun getPublicRecordsFile(context: Context): File {
+        val documentsDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS)
+        val cloudoraDir = File(documentsDir, "Cloudora")
+        if (!cloudoraDir.exists()) {
+            cloudoraDir.mkdirs()
+        }
+        return File(cloudoraDir, RECORD_FILE_NAME)
+    }
+
+    /**
+     * Reads existing records from the persistent public storage file.
+     */
+    fun loadLocalRecords(context: Context): UploadRecordManifest {
+        return try {
+            val file = getPublicRecordsFile(context)
+            if (file.exists() && file.length() > 0) {
+                val json = file.readText()
+                gson.fromJson(json, UploadRecordManifest::class.java) ?: UploadRecordManifest()
+            } else {
+                UploadRecordManifest()
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Could not load public records file: ${e.message}")
+            UploadRecordManifest()
+        }
+    }
+
+    /**
+     * Appends a batch of newly uploaded file records, saves to public external storage
+     * (which persists even if the app is uninstalled), and synchronizes with the user's Google Drive.
+     */
+    suspend fun saveBatchRecords(
+        context: Context,
+        newRecords: List<UploadRecord>,
+        authToken: String? = null,
+        parentFolderId: String? = null,
+        driveService: GoogleDriveService? = null
+    ): UploadRecordManifest = withContext(Dispatchers.IO) {
+        if (newRecords.isEmpty()) {
+            return@withContext loadLocalRecords(context)
+        }
+
+        // 1. Merge with existing local records (avoid duplicates by driveFileId or fileName)
+        val currentManifest = loadLocalRecords(context)
+        val existingMap = currentManifest.records.associateBy { it.driveFileId }.toMutableMap()
+        
+        for (record in newRecords) {
+            existingMap[record.driveFileId] = record
+        }
+
+        val allRecords = existingMap.values.sortedByDescending { it.uploadedAt }
+        val updatedManifest = UploadRecordManifest(
+            app = "Cloudora",
+            version = 1,
+            lastUpdated = System.currentTimeMillis(),
+            totalUploadedFiles = allRecords.size,
+            totalBytesUploaded = allRecords.sumOf { it.fileSize },
+            records = allRecords
+        )
+
+        val jsonString = gson.toJson(updatedManifest)
+
+        // 2. Save to Public Documents (survives app uninstall)
+        try {
+            val file = getPublicRecordsFile(context)
+            file.writeText(jsonString)
+            Log.i(TAG, "Saved ${allRecords.size} records to persistent public storage: ${file.absolutePath}")
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to write persistent local records file: ${e.message}", e)
+        }
+
+        // 3. Sync to Google Drive inside the user's Cloudora folder (survives phone wiping/uninstall)
+        if (!authToken.isNullOrBlank() && !parentFolderId.isNullOrBlank() && driveService != null) {
+            try {
+                driveService.uploadOrUpdateJsonFile(
+                    authToken = authToken,
+                    name = RECORD_FILE_NAME,
+                    jsonContent = jsonString,
+                    parentFolderId = parentFolderId
+                )
+                Log.i(TAG, "Successfully synced cloud backup manifest to Google Drive folder ($parentFolderId)")
+            } catch (e: Exception) {
+                Log.w(TAG, "Could not sync records file to Google Drive: ${e.message}")
+            }
+        }
+
+        updatedManifest
+    }
+}
+

@@ -55,6 +55,8 @@ class MediaRepositoryImpl(
 
     override suspend fun scanDeviceCameraMedia(): List<MediaItem> = withContext(Dispatchers.IO) {
         val existingUris = mediaDao.getAllLocalUris().toHashSet()
+        val persistentManifest = com.cloudora.core.storage.UploadRecordManager.loadLocalRecords(context)
+        val persistentUploadedMap = persistentManifest.records.associateBy { it.fileName }
         val buffer = ArrayList<MediaEntity>(500)
 
         // 1. Scan Images (ALL images on device)
@@ -94,12 +96,17 @@ class MediaRepositoryImpl(
                 val mime = cursor.getString(mimeCol) ?: "image/jpeg"
                 val dateSec = cursor.getLong(dateCol)
 
+                val prev = persistentUploadedMap[name]
                 val newEntity = MediaEntity(
                     mediaId = "local_img_$id",
                     fileName = name,
                     mimeType = mime,
                     fileSize = size,
-                    sha256Checksum = null, // Defer checksum calculation until upload to ensure lag-free scanning of 200,000+ files
+                    sha256Checksum = prev?.sha256Checksum,
+                    driveAccountId = prev?.driveAccountId,
+                    driveFileId = prev?.driveFileId,
+                    backupStatus = if (prev != null) BackupStatus.BACKED_UP.name else BackupStatus.LOCAL_ONLY.name,
+                    verificationStatus = if (prev != null) VerificationStatus.PENDING.name else VerificationStatus.UNVERIFIED.name,
                     localMediaUri = uriString,
                     createdAt = if (dateSec > 0) dateSec * 1000L else System.currentTimeMillis()
                 )
@@ -156,12 +163,17 @@ class MediaRepositoryImpl(
                 val mime = cursor.getString(mimeCol) ?: "video/mp4"
                 val dateSec = cursor.getLong(dateCol)
 
+                val prev = persistentUploadedMap[name]
                 val newEntity = MediaEntity(
                     mediaId = "local_vid_$id",
                     fileName = name,
                     mimeType = mime,
                     fileSize = size,
-                    sha256Checksum = null,
+                    sha256Checksum = prev?.sha256Checksum,
+                    driveAccountId = prev?.driveAccountId,
+                    driveFileId = prev?.driveFileId,
+                    backupStatus = if (prev != null) BackupStatus.BACKED_UP.name else BackupStatus.LOCAL_ONLY.name,
+                    verificationStatus = if (prev != null) VerificationStatus.PENDING.name else VerificationStatus.UNVERIFIED.name,
                     localMediaUri = uriString,
                     createdAt = if (dateSec > 0) dateSec * 1000L else System.currentTimeMillis()
                 )

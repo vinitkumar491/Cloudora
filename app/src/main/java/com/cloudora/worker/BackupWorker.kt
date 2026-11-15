@@ -77,6 +77,9 @@ class BackupWorker(
         val hasMoreInQueue = allQueued.size > queuedUploads.size
 
         var anyFailed = false
+        val uploadedBatchRecords = mutableListOf<com.cloudora.core.storage.UploadRecord>()
+        var lastAuthToken: String? = null
+        var lastFolderId: String? = null
 
         for (uploadItem in queuedUploads) {
             val mediaEntity = mediaDao.getMediaById(uploadItem.mediaId)
@@ -208,6 +211,23 @@ class BackupWorker(
                         uploadCompletedAt = System.currentTimeMillis()
                     )
                 )
+
+                // Track uploaded record for persistent storage (which survives app uninstallation)
+                uploadedBatchRecords.add(
+                    com.cloudora.core.storage.UploadRecord(
+                        mediaId = mediaEntity.mediaId,
+                        fileName = mediaEntity.fileName,
+                        fileSize = mediaEntity.fileSize,
+                        mimeType = mediaEntity.mimeType,
+                        driveFileId = driveFile.id,
+                        driveAccountId = destinationAccount.accountId,
+                        driveAccountEmail = destinationAccount.email,
+                        sha256Checksum = sha256,
+                        uploadedAt = System.currentTimeMillis()
+                    )
+                )
+                lastAuthToken = freshToken
+                lastFolderId = cloudoraFolderId
             } catch (e: Exception) {
                 Log.e(TAG, "Upload failed for ${mediaEntity.fileName}: ${e.message}", e)
                 val isAuthError = e.message?.contains("401") == true || e.message?.contains("403") == true
@@ -226,6 +246,21 @@ class BackupWorker(
                     )
                 )
                 anyFailed = true
+            }
+        }
+
+        // Persist upload records to both public external storage (Documents/Cloudora) and Google Drive
+        if (uploadedBatchRecords.isNotEmpty()) {
+            try {
+                com.cloudora.core.storage.UploadRecordManager.saveBatchRecords(
+                    context = applicationContext,
+                    newRecords = uploadedBatchRecords,
+                    authToken = lastAuthToken,
+                    parentFolderId = lastFolderId,
+                    driveService = driveService
+                )
+            } catch (e: Exception) {
+                Log.e(TAG, "Error persisting batch upload records: ${e.message}", e)
             }
         }
 

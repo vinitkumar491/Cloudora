@@ -33,8 +33,25 @@ enum class GallerySortOrder {
     NAME_A_TO_Z
 }
 
+enum class GalleryZoomLevel {
+    YEARS,
+    MONTHS,
+    DAYS,
+    ALL_PHOTOS
+}
+
+data class StoryMemory(
+    val id: String,
+    val title: String,
+    val tag: String,
+    val previewItem: MediaItem,
+    val gradientColors: List<Long>
+)
+
 data class GalleryGroup(
-    val monthYear: String,
+    val title: String,
+    val subtitle: String = "",
+    val location: String = "Device storage",
     val items: List<MediaItem>
 )
 
@@ -45,14 +62,19 @@ data class GalleryUiState(
     val totalSizeBytes: Long = 0L,
     val selectedFilter: GalleryFilter = GalleryFilter.ALL,
     val sortOrder: GallerySortOrder = GallerySortOrder.NEWEST_FIRST,
+    val zoomLevel: GalleryZoomLevel = GalleryZoomLevel.ALL_PHOTOS,
     val selectedAccountEmail: String? = null,
     val availableAccounts: List<String> = emptyList(),
+    val primaryAccount: com.cloudora.domain.model.GoogleAccount? = null,
     val searchQuery: String = "",
     val selectedMediaItem: MediaItem? = null,
     val isScanning: Boolean = false,
     val isSelectionMode: Boolean = false,
     val selectedItemIds: Set<String> = emptySet(),
     val isPerformingBatchAction: Boolean = false,
+    val isBackingUp: Boolean = false,
+    val showMemories: Boolean = true,
+    val memories: List<StoryMemory> = emptyList(),
     val statusMessage: String? = null
 )
 
@@ -65,6 +87,12 @@ class GalleryViewModel(
 
     private val _sortOrder = MutableStateFlow(GallerySortOrder.NEWEST_FIRST)
     val sortOrder = _sortOrder.asStateFlow()
+
+    private val _zoomLevel = MutableStateFlow(GalleryZoomLevel.ALL_PHOTOS)
+    val zoomLevel = _zoomLevel.asStateFlow()
+
+    private val _showMemories = MutableStateFlow(true)
+    val showMemories = _showMemories.asStateFlow()
 
     private val _selectedAccountEmail = MutableStateFlow<String?>(null)
     val selectedAccountEmail = _selectedAccountEmail.asStateFlow()
@@ -92,8 +120,11 @@ class GalleryViewModel(
 
     val uiState: StateFlow<GalleryUiState> = combine(
         container.mediaRepository.getAllMediaFlow(),
+        container.accountRepository.getAccountsFlow(),
+        container.backupRepository.getActiveUploadsFlow(),
         _selectedFilter,
         _sortOrder,
+        _zoomLevel,
         _selectedAccountEmail,
         _searchQuery,
         _selectedMediaItem,
@@ -101,32 +132,37 @@ class GalleryViewModel(
         _isSelectionMode,
         _selectedItemIds,
         _isPerformingBatchAction,
+        _showMemories,
         _statusMessage
     ) { params ->
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
             @Suppress("UNCHECKED_CAST")
             val mediaList = params[0] as List<MediaItem>
-            val filter = params[1] as GalleryFilter
-            val sort = params[2] as GallerySortOrder
-            val accountFilter = params[3] as String?
-            val query = params[4] as String
-            val selectedItem = params[5] as MediaItem?
-            val scanning = params[6] as Boolean
-            val selectionMode = params[7] as Boolean
-            val selectedIds = params[8] as Set<String>
-            val batchAction = params[9] as Boolean
-            val message = params[10] as String?
+            val accountsList = params[1] as List<com.cloudora.domain.model.GoogleAccount>
+            val activeUploads = params[2] as List<com.cloudora.domain.model.UploadQueueItem>
+            val filter = params[3] as GalleryFilter
+            val sort = params[4] as GallerySortOrder
+            val zoom = params[5] as GalleryZoomLevel
+            val accountFilter = params[6] as String?
+            val query = params[7] as String
+            val selectedItem = params[8] as MediaItem?
+            val scanning = params[9] as Boolean
+            val selectionMode = params[10] as Boolean
+            val selectedIds = params[11] as Set<String>
+            val batchAction = params[12] as Boolean
+            val showMems = params[13] as Boolean
+            val message = params[14] as String?
 
             // Extract list of accounts present in media
-            val accounts = mediaList
-                .mapNotNull { it.driveAccountEmail?.trim() }
+            val accounts = (accountsList.map { it.email } + mediaList.mapNotNull { it.driveAccountEmail?.trim() })
                 .filter { it.isNotBlank() }
                 .distinct()
                 .sorted()
 
+            val primaryAcc = accountsList.firstOrNull { it.isPrimary } ?: accountsList.firstOrNull()
+
             // 1. Filtering
             val filtered = mediaList.filter { item ->
-                // Filter by media type & backup status
                 val matchesFilter = when (filter) {
                     GalleryFilter.ALL -> true
                     GalleryFilter.PHOTOS -> item.mediaType == MediaType.IMAGE
@@ -135,14 +171,12 @@ class GalleryViewModel(
                     GalleryFilter.LOCAL_ONLY -> item.backupStatus == BackupStatus.LOCAL_ONLY
                 }
 
-                // Filter by selected drive account
                 val matchesAccount = if (accountFilter.isNullOrBlank()) {
                     true
                 } else {
                     item.driveAccountEmail.equals(accountFilter, ignoreCase = true)
                 }
 
-                // Filter by search query (filename or account)
                 val matchesQuery = if (query.isBlank()) {
                     true
                 } else {
@@ -153,7 +187,7 @@ class GalleryViewModel(
                 matchesFilter && matchesAccount && matchesQuery
             }
 
-            // 2. Sorting (Room query already orders newest first; bypass redundant re-sort for 200,000 items)
+            // 2. Sorting
             val sorted = when (sort) {
                 GallerySortOrder.NEWEST_FIRST -> filtered
                 GallerySortOrder.OLDEST_FIRST -> filtered.sortedBy { it.createdAt }
@@ -162,12 +196,65 @@ class GalleryViewModel(
                 GallerySortOrder.NAME_A_TO_Z -> filtered.sortedBy { it.fileName.lowercase() }
             }
 
-            // 3. Grouping by Month & Year for timeline
-            val groups = sorted
-                .groupBy { DateTimeUtils.formatMonthYear(it.createdAt) }
-                .map { (monthYear, items) ->
-                    GalleryGroup(monthYear = monthYear, items = items)
+            // 3. Dynamic Story Memories
+            val memoryGradients = listOf(
+                listOf(0xFF005BBFL, 0xFFDF3429L, 0xFF90BAFEL),
+                listOf(0xFF315F9DL, 0xFFADC7FFL),
+                listOf(0xFF1A73E8L, 0xFF005BC0L, 0xFFD5E3FFL),
+                listOf(0xFFDF3429L, 0xFFFFDAD5L),
+                listOf(0xFF154986L, 0xFFA8C8FFL)
+            )
+            val memoryTitles = listOf(
+                Pair("Kyoto Magic", "1 year ago"),
+                Pair("Highlights", "Recent"),
+                Pair("Amalfi Coast", "Trip"),
+                Pair("Sunset Glow", "Summer"),
+                Pair("Best of April", "Flashback")
+            )
+
+            val storyMemories = if (mediaList.isNotEmpty()) {
+                val step = (mediaList.size / 5).coerceAtLeast(1)
+                (0 until minOf(5, mediaList.size)).map { idx ->
+                    val item = mediaList[(idx * step).coerceAtMost(mediaList.lastIndex)]
+                    val (title, tag) = memoryTitles[idx % memoryTitles.size]
+                    val gradient = memoryGradients[idx % memoryGradients.size]
+                    StoryMemory(
+                        id = "story_$idx",
+                        title = title,
+                        tag = tag,
+                        previewItem = item,
+                        gradientColors = gradient
+                    )
                 }
+            } else emptyList()
+
+            // 4. Timeline Grouping based on Zoom View
+            val groups = when (zoom) {
+                GalleryZoomLevel.YEARS -> {
+                    sorted.groupBy { DateTimeUtils.formatYear(it.createdAt) }
+                        .map { (year, items) ->
+                            GalleryGroup(title = year, subtitle = "${items.size} photos", items = items)
+                        }
+                }
+                GalleryZoomLevel.MONTHS -> {
+                    sorted.groupBy { DateTimeUtils.formatMonthYear(it.createdAt) }
+                        .map { (monthYear, items) ->
+                            GalleryGroup(title = monthYear, subtitle = "${items.size} items", items = items)
+                        }
+                }
+                GalleryZoomLevel.DAYS, GalleryZoomLevel.ALL_PHOTOS -> {
+                    sorted.groupBy { DateTimeUtils.formatDayTitle(it.createdAt) }
+                        .map { (dayTitle, items) ->
+                            val sample = items.firstOrNull()?.createdAt ?: System.currentTimeMillis()
+                            GalleryGroup(
+                                title = dayTitle,
+                                subtitle = DateTimeUtils.formatDaySubtext(sample),
+                                location = items.firstOrNull()?.driveAccountEmail?.substringBefore("@") ?: "Device",
+                                items = items
+                            )
+                        }
+                }
+            }
 
             val totalBytes = filtered.sumOf { it.fileSize }
 
@@ -178,14 +265,19 @@ class GalleryViewModel(
                 totalSizeBytes = totalBytes,
                 selectedFilter = filter,
                 sortOrder = sort,
+                zoomLevel = zoom,
                 selectedAccountEmail = accountFilter,
                 availableAccounts = accounts,
+                primaryAccount = primaryAcc,
                 searchQuery = query,
                 selectedMediaItem = selectedItem,
                 isScanning = scanning,
                 isSelectionMode = selectionMode,
                 selectedItemIds = selectedIds,
                 isPerformingBatchAction = batchAction,
+                isBackingUp = activeUploads.isNotEmpty(),
+                showMemories = showMems,
+                memories = storyMemories,
                 statusMessage = message
             )
         }
@@ -201,6 +293,14 @@ class GalleryViewModel(
 
     fun setSortOrder(order: GallerySortOrder) {
         _sortOrder.value = order
+    }
+
+    fun setZoomLevel(level: GalleryZoomLevel) {
+        _zoomLevel.value = level
+    }
+
+    fun toggleShowMemories() {
+        _showMemories.value = !_showMemories.value
     }
 
     fun setAccountFilter(accountEmail: String?) {

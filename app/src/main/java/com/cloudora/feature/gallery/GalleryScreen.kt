@@ -7,11 +7,17 @@ import android.widget.MediaController
 import android.widget.VideoView
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,6 +25,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -29,26 +36,29 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
-import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Cast
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudOff
-import androidx.compose.material.icons.filled.CloudQueue
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.PhotoCamera
+import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SelectAll
@@ -82,6 +92,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -89,6 +100,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -117,10 +131,12 @@ fun GalleryScreen(
     val uiState by viewModel.uiState.collectAsState()
     val sheetState = rememberModalBottomSheetState()
     val snackbarHostState = remember { SnackbarHostState() }
+    val gridState = rememberLazyGridState()
 
     var showDetailsSheet by remember { mutableStateOf(false) }
     var showBatchDeleteDialog by remember { mutableStateOf(false) }
     var showBatchCloudDeleteDialog by remember { mutableStateOf(false) }
+    var showAccountMenuDialog by remember { mutableStateOf(false) }
     var itemToDelete by remember { mutableStateOf<MediaItem?>(null) }
     var itemToDeleteCloudOnly by remember { mutableStateOf<MediaItem?>(null) }
     var deleteFromCloudCheckbox by remember { mutableStateOf(true) }
@@ -143,11 +159,11 @@ fun GalleryScreen(
 
     // Intercept back button when fullscreen media viewer is active so it closes the viewer,
     // rather than navigating away from the gallery and losing scroll position.
-    BackHandler(enabled = uiState.selectedMediaItem != null) {
-        if (showDetailsSheet) {
-            showDetailsSheet = false
-        } else {
-            viewModel.selectMedia(null)
+    BackHandler(enabled = uiState.selectedMediaItem != null || uiState.isSelectionMode) {
+        when {
+            showDetailsSheet -> showDetailsSheet = false
+            uiState.selectedMediaItem != null -> viewModel.selectMedia(null)
+            uiState.isSelectionMode -> viewModel.clearSelection()
         }
     }
 
@@ -158,59 +174,84 @@ fun GalleryScreen(
         }
     }
 
+    // Determine grid columns based on zoom level
+    val gridColumns = when (uiState.zoomLevel) {
+        GalleryZoomLevel.YEARS -> 5
+        GalleryZoomLevel.MONTHS -> 4
+        GalleryZoomLevel.DAYS -> 3
+        GalleryZoomLevel.ALL_PHOTOS -> 3
+    }
+
+    // Date tooltip for fast scrubber
+    val firstVisibleGroupTitle by remember {
+        derivedStateOf {
+            val firstIndex = gridState.firstVisibleItemIndex
+            uiState.filteredGroups.firstOrNull()?.title ?: ""
+        }
+    }
+
     Box(modifier = modifier.fillMaxSize()) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .background(MaterialTheme.colorScheme.background)
         ) {
-            // Contextual Top Bar (Normal Search vs Selection Mode)
-            if (uiState.isSelectionMode) {
-                SelectionTopBar(
-                    selectedCount = uiState.selectedItemIds.size,
-                    selectedSizeBytes = selectedSizeBytes,
-                    hasBackedUpItems = hasBackedUpSelected,
-                    isAllSelected = isAllSelected,
-                    onSelectAllToggle = {
-                        if (isAllSelected) {
-                            viewModel.clearSelection()
-                        } else {
-                            viewModel.selectAllVisible()
-                        }
-                    },
-                    onCloseSelection = { viewModel.clearSelection() },
-                    onShare = { shareMediaItems(context, selectedItems) },
-                    onBatchBackup = { viewModel.batchBackupSelected() },
-                    onBatchDeleteCloudOnly = { showBatchCloudDeleteDialog = true },
-                    onBatchDelete = { showBatchDeleteDialog = true }
-                )
-            } else {
-                TopSearchBar(
-                    query = uiState.searchQuery,
-                    onQueryChange = { viewModel.setSearchQuery(it) },
-                    isScanning = uiState.isScanning,
-                    onScanDevice = { viewModel.scanDevicePhotos() }
-                )
-            }
+            // 1. Google Photos Style Floating Search Header
+            GooglePhotosHeader(
+                searchQuery = uiState.searchQuery,
+                onSearchQueryChange = { viewModel.setSearchQuery(it) },
+                primaryAccountEmail = uiState.primaryAccount?.email,
+                onAccountClick = { showAccountMenuDialog = true },
+                onCastClick = {
+                    val intent = Intent(Intent.ACTION_SEND).apply {
+                        type = "image/*"
+                        putExtra(Intent.EXTRA_TEXT, "Cast via Cloudora")
+                    }
+                    try {
+                        context.startActivity(Intent.createChooser(intent, "Cast media to device"))
+                    } catch (e: Exception) {
+                        viewModel.clearStatusMessage()
+                    }
+                }
+            )
 
-            // Controls Row: Sort dropdown, Drive Account filter & Quick Stats
-            ManageControlsBar(
-                sortOrder = uiState.sortOrder,
-                onSortChange = { viewModel.setSortOrder(it) },
+            // 2. Status & Storage Micro-Banner (cloud_done, auto_awesome, more_vert)
+            StatusMicroBanner(
+                isBackingUp = uiState.isBackingUp,
+                isScanning = uiState.isScanning,
+                showMemories = uiState.showMemories,
+                onToggleMemories = { viewModel.toggleShowMemories() },
+                onScanClick = { viewModel.scanDevicePhotos() },
                 availableAccounts = uiState.availableAccounts,
                 selectedAccount = uiState.selectedAccountEmail,
                 onSelectAccount = { viewModel.setAccountFilter(it) },
-                totalCount = uiState.filteredCount,
-                totalSizeFormatted = FileSizeFormatter.format(uiState.totalSizeBytes)
-            )
-
-            // Primary Filter Chips Row
-            FilterChipsRow(
+                sortOrder = uiState.sortOrder,
+                onSortChange = { viewModel.setSortOrder(it) },
                 currentFilter = uiState.selectedFilter,
                 onSelectFilter = { viewModel.setFilter(it) }
             )
 
-            // Media Grid or Empty State
+            // 3. Memories Stories Carousel (Horizontal Cards with Vibrant Gradients)
+            AnimatedVisibility(
+                visible = uiState.showMemories && uiState.memories.isNotEmpty(),
+                enter = fadeIn() + slideInVertically(),
+                exit = fadeOut() + slideOutVertically()
+            ) {
+                MemoriesCarousel(
+                    memories = uiState.memories,
+                    onStoryClick = { story ->
+                        viewModel.selectMedia(story.previewItem)
+                    }
+                )
+            }
+
+            // 4. Zoom View Segment Control (Years / Months / Days / All photos)
+            ZoomSegmentControl(
+                currentZoom = uiState.zoomLevel,
+                onZoomSelect = { viewModel.setZoomLevel(it) }
+            )
+
+            // 5. Timeline Media Grid or Empty State
             if (uiState.filteredGroups.isEmpty()) {
                 EmptyGalleryView(
                     hasSearch = uiState.searchQuery.isNotBlank() || uiState.selectedAccountEmail != null,
@@ -218,45 +259,60 @@ fun GalleryScreen(
                 )
             } else {
                 LazyVerticalGrid(
-                    columns = GridCells.Fixed(3),
-                    contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 100.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    state = gridState,
+                    columns = GridCells.Fixed(gridColumns),
+                    contentPadding = PaddingValues(start = 2.dp, end = 2.dp, top = 2.dp, bottom = 120.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
                     modifier = Modifier.fillMaxSize()
                 ) {
                     uiState.filteredGroups.forEach { group ->
-                        item(span = { GridItemSpan(3) }, key = "header_${group.monthYear}") {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(start = 4.dp, top = 16.dp, bottom = 8.dp, end = 4.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = group.monthYear,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onBackground
-                                )
-                                Text(
-                                    text = "${group.items.size} items",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
+                        // Sticky / Timeline Header
+                        item(
+                            span = { GridItemSpan(gridColumns) },
+                            key = "group_hdr_${group.title}_${group.subtitle}"
+                        ) {
+                            TimelineDateHeader(
+                                title = group.title,
+                                subtitle = group.location,
+                                isSelectionMode = uiState.isSelectionMode,
+                                onSelectGroup = {
+                                    val groupIds = group.items.map { it.mediaId }
+                                    val allInGroupSelected = groupIds.all { uiState.selectedItemIds.contains(it) }
+                                    if (allInGroupSelected) {
+                                        groupIds.forEach { viewModel.toggleItemSelection(it) }
+                                    } else {
+                                        groupIds.forEach { id ->
+                                            if (!uiState.selectedItemIds.contains(id)) {
+                                                viewModel.toggleItemSelection(id)
+                                            }
+                                        }
+                                    }
+                                }
+                            )
                         }
 
-                        items(
+                        // Grid Items (with 2-col hero span in ALL_PHOTOS mode)
+                        itemsIndexed(
                             items = group.items,
-                            key = { it.mediaId },
-                            contentType = { it.mediaType }
-                        ) { item ->
+                            key = { _, item -> item.mediaId },
+                            contentType = { _, item -> item.mediaType },
+                            span = { index, _ ->
+                                if (uiState.zoomLevel == GalleryZoomLevel.ALL_PHOTOS && index % 7 == 0 && group.items.size > 2) {
+                                    GridItemSpan(2)
+                                } else {
+                                    GridItemSpan(1)
+                                }
+                            }
+                        ) { index, item ->
                             val isSelected = uiState.selectedItemIds.contains(item.mediaId)
-                            GalleryGridItem(
+                            val isHero = uiState.zoomLevel == GalleryZoomLevel.ALL_PHOTOS && index % 7 == 0 && group.items.size > 2
+
+                            GooglePhotosGridItem(
                                 item = item,
                                 isSelectionMode = uiState.isSelectionMode,
                                 isSelected = isSelected,
+                                isHero = isHero,
                                 onClick = {
                                     if (uiState.isSelectionMode) {
                                         viewModel.toggleItemSelection(item.mediaId)
@@ -266,6 +322,9 @@ fun GalleryScreen(
                                 },
                                 onLongClick = {
                                     viewModel.toggleItemSelection(item.mediaId)
+                                },
+                                onSelectClick = {
+                                    viewModel.toggleItemSelection(item.mediaId)
                                 }
                             )
                         }
@@ -274,12 +333,75 @@ fun GalleryScreen(
             }
         }
 
+        // 6. Speed-dial fast scroll scrubber handle on the right edge
+        if (uiState.filteredGroups.isNotEmpty() && firstVisibleGroupTitle.isNotBlank()) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .padding(end = 4.dp),
+                contentAlignment = Alignment.CenterEnd
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Surface(
+                        shape = RoundedCornerShape(topStart = 8.dp, bottomStart = 8.dp),
+                        color = MaterialTheme.colorScheme.primary,
+                        shadowElevation = 4.dp
+                    ) {
+                        Text(
+                            text = firstVisibleGroupTitle,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onPrimary,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(2.dp))
+                    Box(
+                        modifier = Modifier
+                            .width(4.dp)
+                            .height(48.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
+                    )
+                }
+            }
+        }
+
+        // 7. Floating Selection Drawer (#selection-bar)
+        AnimatedVisibility(
+            visible = uiState.isSelectionMode,
+            enter = slideInVertically(initialOffsetY = { it }) + fadeIn(),
+            exit = slideOutVertically(targetOffsetY = { it }) + fadeOut(),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(start = 16.dp, end = 16.dp, bottom = 24.dp)
+        ) {
+            FloatingSelectionDrawer(
+                selectedCount = uiState.selectedItemIds.size,
+                selectedSizeBytes = selectedSizeBytes,
+                hasBackedUpItems = hasBackedUpSelected,
+                isAllSelected = isAllSelected,
+                onClose = { viewModel.clearSelection() },
+                onSelectAllToggle = {
+                    if (isAllSelected) {
+                        viewModel.clearSelection()
+                    } else {
+                        viewModel.selectAllVisible()
+                    }
+                },
+                onShare = { shareMediaItems(context, selectedItems) },
+                onBackup = { viewModel.batchBackupSelected() },
+                onDeleteCloudOnly = { showBatchCloudDeleteDialog = true },
+                onDeleteEverywhere = { showBatchDeleteDialog = true }
+            )
+        }
+
         // Floating Snackbar Host
         SnackbarHost(
             hostState = snackbarHostState,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .padding(bottom = 72.dp)
+                .padding(bottom = 80.dp)
         )
 
         // Fullscreen Interactive Media Viewer (Photos + Videos with Playback)
@@ -299,6 +421,57 @@ fun GalleryScreen(
                 onShowDetails = { showDetailsSheet = true }
             )
         }
+    }
+
+    // Account Switcher / Details Dialog
+    if (showAccountMenuDialog) {
+        AlertDialog(
+            onDismissRequest = { showAccountMenuDialog = false },
+            title = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    GooglePhotosLogo(modifier = Modifier.size(24.dp))
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Text("Cloudora Account")
+                }
+            },
+            text = {
+                Column {
+                    Text(
+                        text = "Signed in as: ${uiState.primaryAccount?.email ?: "No primary account linked"}",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Text(
+                        text = "Filtered Google Drive Account:",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    DropdownMenuItem(
+                        text = { Text("Show All Accounts (${uiState.allMedia.size} items)") },
+                        onClick = {
+                            viewModel.setAccountFilter(null)
+                            showAccountMenuDialog = false
+                        }
+                    )
+                    uiState.availableAccounts.forEach { email ->
+                        DropdownMenuItem(
+                            text = { Text(email) },
+                            onClick = {
+                                viewModel.setAccountFilter(email)
+                                showAccountMenuDialog = false
+                            }
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showAccountMenuDialog = false }) {
+                    Text("Close")
+                }
+            }
+        )
     }
 
     // Single Item Details Bottom Sheet
@@ -488,88 +661,95 @@ fun GalleryScreen(
     }
 }
 
+// -----------------------------------------------------------------------------
+// 1. Google Photos Style Floating Search Header
+// -----------------------------------------------------------------------------
 @Composable
-private fun SelectionTopBar(
-    selectedCount: Int,
-    selectedSizeBytes: Long,
-    hasBackedUpItems: Boolean,
-    isAllSelected: Boolean,
-    onSelectAllToggle: () -> Unit,
-    onCloseSelection: () -> Unit,
-    onShare: () -> Unit,
-    onBatchBackup: () -> Unit,
-    onBatchDeleteCloudOnly: () -> Unit,
-    onBatchDelete: () -> Unit
+private fun GooglePhotosHeader(
+    searchQuery: String,
+    onSearchQueryChange: (String) -> Unit,
+    primaryAccountEmail: String?,
+    onAccountClick: () -> Unit,
+    onCastClick: () -> Unit
 ) {
     Surface(
-        color = BrandBlue.copy(alpha = 0.12f),
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        shape = CircleShape,
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.8f),
+        shadowElevation = 2.dp,
+        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.12f))
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
+                .padding(horizontal = 12.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onCloseSelection) {
-                    Icon(imageVector = Icons.Default.Close, contentDescription = "Cancel selection")
-                }
-                Spacer(modifier = Modifier.width(4.dp))
-                Column {
-                    Text(
-                        text = "$selectedCount selected",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = BrandBlue
-                    )
-                    if (selectedSizeBytes > 0) {
+            // Left: Multi-color Pinwheel + Title / Search
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.weight(1f)
+            ) {
+                GooglePhotosLogo(modifier = Modifier.size(26.dp))
+                Spacer(modifier = Modifier.width(10.dp))
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = onSearchQueryChange,
+                    placeholder = {
                         Text(
-                            text = FileSizeFormatter.format(selectedSizeBytes),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            text = "Search in photos...",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f)
                         )
-                    }
-                }
+                    },
+                    trailingIcon = {
+                        if (searchQuery.isNotEmpty()) {
+                            IconButton(onClick = { onSearchQueryChange("") }) {
+                                Icon(Icons.Default.Clear, contentDescription = "Clear", modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    },
+                    singleLine = true,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedContainerColor = Color.Transparent,
+                        unfocusedContainerColor = Color.Transparent,
+                        focusedBorderColor = Color.Transparent,
+                        unfocusedBorderColor = Color.Transparent
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                )
             }
 
+            // Right: Cast + Avatar
             Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onSelectAllToggle) {
+                IconButton(onClick = onCastClick, modifier = Modifier.size(36.dp)) {
                     Icon(
-                        imageVector = Icons.Default.SelectAll,
-                        contentDescription = if (isAllSelected) "Deselect all" else "Select all",
-                        tint = if (isAllSelected) BrandBlue else MaterialTheme.colorScheme.onSurface
+                        imageVector = Icons.Default.Cast,
+                        contentDescription = "Cast",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp)
                     )
                 }
-                IconButton(onClick = onShare) {
-                    Icon(
-                        imageVector = Icons.Default.Share,
-                        contentDescription = "Share selected",
-                        tint = MaterialTheme.colorScheme.onSurface
-                    )
-                }
-                IconButton(onClick = onBatchBackup) {
-                    Icon(
-                        imageVector = Icons.Default.CloudUpload,
-                        contentDescription = "Backup selected",
-                        tint = BrandBlue
-                    )
-                }
-                if (hasBackedUpItems) {
-                    IconButton(onClick = onBatchDeleteCloudOnly) {
-                        Icon(
-                            imageVector = Icons.Default.CloudOff,
-                            contentDescription = "Delete Cloud Backup Only",
-                            tint = WarningAmber
-                        )
-                    }
-                }
-                IconButton(onClick = onBatchDelete) {
-                    Icon(
-                        imageVector = Icons.Default.Delete,
-                        contentDescription = "Delete options",
-                        tint = DangerRed
+
+                Spacer(modifier = Modifier.width(4.dp))
+
+                val initial = primaryAccountEmail?.firstOrNull()?.uppercaseChar()?.toString() ?: "C"
+                Box(
+                    modifier = Modifier
+                        .size(32.dp)
+                        .clip(CircleShape)
+                        .background(BrandBlue)
+                        .clickable(onClick = onAccountClick),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = initial,
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.sp
                     )
                 }
             }
@@ -577,229 +757,409 @@ private fun SelectionTopBar(
     }
 }
 
+// -----------------------------------------------------------------------------
+// Google Photos Logo Pinwheel Composable
+// -----------------------------------------------------------------------------
 @Composable
-private fun TopSearchBar(
-    query: String,
-    onQueryChange: (String) -> Unit,
-    isScanning: Boolean,
-    onScanDevice: () -> Unit
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        OutlinedTextField(
-            value = query,
-            onValueChange = onQueryChange,
-            placeholder = { Text("Search by name or @account...") },
-            leadingIcon = {
-                Icon(imageVector = Icons.Default.Search, contentDescription = null)
-            },
-            trailingIcon = {
-                if (query.isNotEmpty()) {
-                    IconButton(onClick = { onQueryChange("") }) {
-                        Icon(imageVector = Icons.Default.Clear, contentDescription = "Clear")
-                    }
-                }
-            },
-            singleLine = true,
-            shape = RoundedCornerShape(16.dp),
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedContainerColor = MaterialTheme.colorScheme.surface,
-                unfocusedContainerColor = MaterialTheme.colorScheme.surface,
-                focusedBorderColor = BrandBlue,
-                unfocusedBorderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)
-            ),
-            modifier = Modifier.weight(1f)
-        )
-
-        Spacer(modifier = Modifier.width(8.dp))
-
-        IconButton(
-            onClick = onScanDevice,
-            modifier = Modifier
-                .size(48.dp)
-                .clip(RoundedCornerShape(14.dp))
-                .background(MaterialTheme.colorScheme.surfaceVariant)
-        ) {
-            Icon(
-                imageVector = Icons.Default.Sync,
-                contentDescription = "Scan device",
-                tint = if (isScanning) BrandBlue else MaterialTheme.colorScheme.onSurfaceVariant
-            )
+fun GooglePhotosLogo(modifier: Modifier = Modifier) {
+    Box(modifier = modifier, contentAlignment = Alignment.Center) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val w = size.width
+            val h = size.height
+            val radius = w * 0.22f
+            // 4 colored petals
+            drawCircle(Color(0xFFEA4335), radius = radius, center = Offset(w * 0.5f, h * 0.32f))
+            drawCircle(Color(0xFFFBBC05), radius = radius, center = Offset(w * 0.68f, h * 0.5f))
+            drawCircle(Color(0xFF34A853), radius = radius, center = Offset(w * 0.5f, h * 0.68f))
+            drawCircle(Color(0xFF4285F4), radius = radius, center = Offset(w * 0.32f, h * 0.5f))
         }
     }
 }
 
+// -----------------------------------------------------------------------------
+// 2. Status & Storage Micro-Banner (cloud_done, auto_awesome, more_vert)
+// -----------------------------------------------------------------------------
 @Composable
-private fun ManageControlsBar(
-    sortOrder: GallerySortOrder,
-    onSortChange: (GallerySortOrder) -> Unit,
+private fun StatusMicroBanner(
+    isBackingUp: Boolean,
+    isScanning: Boolean,
+    showMemories: Boolean,
+    onToggleMemories: () -> Unit,
+    onScanClick: () -> Unit,
     availableAccounts: List<String>,
     selectedAccount: String?,
     onSelectAccount: (String?) -> Unit,
-    totalCount: Int,
-    totalSizeFormatted: String
+    sortOrder: GallerySortOrder,
+    onSortChange: (GallerySortOrder) -> Unit,
+    currentFilter: GalleryFilter,
+    onSelectFilter: (GalleryFilter) -> Unit
 ) {
-    var sortMenuExpanded by remember { mutableStateOf(false) }
-    var accountMenuExpanded by remember { mutableStateOf(false) }
+    var moreMenuExpanded by remember { mutableStateOf(false) }
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 4.dp),
+            .padding(horizontal = 16.dp, vertical = 2.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            // Sort Dropdown Button
-            Box {
-                OutlinedButton(
-                    onClick = { sortMenuExpanded = true },
-                    shape = RoundedCornerShape(10.dp),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                    modifier = Modifier.height(34.dp)
-                ) {
-                    Icon(imageVector = Icons.Default.Sort, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(4.dp))
+        // Left Pill: Backup Status
+        Surface(
+            shape = CircleShape,
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+            border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.08f)),
+            modifier = Modifier.clickable(onClick = onScanClick)
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (isBackingUp || isScanning) {
+                    Icon(
+                        imageVector = Icons.Default.Sync,
+                        contentDescription = "Syncing",
+                        tint = BrandBlue,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = when (sortOrder) {
-                            GallerySortOrder.NEWEST_FIRST -> "Newest"
-                            GallerySortOrder.OLDEST_FIRST -> "Oldest"
-                            GallerySortOrder.LARGEST_FIRST -> "Largest"
-                            GallerySortOrder.SMALLEST_FIRST -> "Smallest"
-                            GallerySortOrder.NAME_A_TO_Z -> "A-Z"
-                        },
-                        fontSize = 12.sp
+                        text = if (isScanning) "Scanning media..." else "Backing up...",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurface
                     )
-                    Icon(imageVector = Icons.Default.ArrowDropDown, contentDescription = null, modifier = Modifier.size(16.dp))
-                }
-
-                DropdownMenu(
-                    expanded = sortMenuExpanded,
-                    onDismissRequest = { sortMenuExpanded = false }
-                ) {
-                    DropdownMenuItem(
-                        text = { Text("Newest first") },
-                        onClick = { onSortChange(GallerySortOrder.NEWEST_FIRST); sortMenuExpanded = false }
+                } else {
+                    Icon(
+                        imageVector = Icons.Default.CloudDone,
+                        contentDescription = "Backup complete",
+                        tint = BrandBlue,
+                        modifier = Modifier.size(15.dp)
                     )
-                    DropdownMenuItem(
-                        text = { Text("Oldest first") },
-                        onClick = { onSortChange(GallerySortOrder.OLDEST_FIRST); sortMenuExpanded = false }
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "Backup complete",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurface
                     )
-                    DropdownMenuItem(
-                        text = { Text("Largest size first") },
-                        onClick = { onSortChange(GallerySortOrder.LARGEST_FIRST); sortMenuExpanded = false }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Smallest size first") },
-                        onClick = { onSortChange(GallerySortOrder.SMALLEST_FIRST); sortMenuExpanded = false }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Name (A to Z)") },
-                        onClick = { onSortChange(GallerySortOrder.NAME_A_TO_Z); sortMenuExpanded = false }
-                    )
-                }
-            }
-
-            // Drive Account Filter Dropdown Button
-            if (availableAccounts.isNotEmpty()) {
-                Box {
-                    OutlinedButton(
-                        onClick = { accountMenuExpanded = true },
-                        shape = RoundedCornerShape(10.dp),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                        modifier = Modifier.height(34.dp)
-                    ) {
-                        Icon(imageVector = Icons.Default.FilterList, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(
-                            text = selectedAccount?.substringBefore("@") ?: "All Accounts",
-                            fontSize = 12.sp,
-                            maxLines = 1
-                        )
-                        Icon(imageVector = Icons.Default.ArrowDropDown, contentDescription = null, modifier = Modifier.size(16.dp))
-                    }
-
-                    DropdownMenu(
-                        expanded = accountMenuExpanded,
-                        onDismissRequest = { accountMenuExpanded = false }
-                    ) {
-                        DropdownMenuItem(
-                            text = { Text("All Accounts") },
-                            onClick = { onSelectAccount(null); accountMenuExpanded = false }
-                        )
-                        availableAccounts.forEach { email ->
-                            DropdownMenuItem(
-                                text = { Text(email) },
-                                onClick = { onSelectAccount(email); accountMenuExpanded = false }
-                            )
-                        }
-                    }
                 }
             }
         }
 
-        // Stats Counter
+        // Right Action Buttons (auto_awesome & more_vert)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onToggleMemories, modifier = Modifier.size(32.dp)) {
+                Icon(
+                    imageVector = Icons.Default.AutoAwesome,
+                    contentDescription = "Toggle Memories",
+                    tint = if (showMemories) BrandBlue else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+
+            Box {
+                IconButton(onClick = { moreMenuExpanded = true }, modifier = Modifier.size(32.dp)) {
+                    Icon(
+                        imageVector = Icons.Default.MoreVert,
+                        contentDescription = "More Options",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+
+                DropdownMenu(
+                    expanded = moreMenuExpanded,
+                    onDismissRequest = { moreMenuExpanded = false }
+                ) {
+                    DropdownMenuItem(
+                        text = { Text("Scan Device Photos & Videos") },
+                        leadingIcon = { Icon(Icons.Default.Sync, contentDescription = null) },
+                        onClick = {
+                            onScanClick()
+                            moreMenuExpanded = false
+                        }
+                    )
+                    androidx.compose.material3.HorizontalDivider()
+
+                    // Media Filters
+                    DropdownMenuItem(
+                        text = { Text("Filter: All Media") },
+                        onClick = { onSelectFilter(GalleryFilter.ALL); moreMenuExpanded = false }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Filter: Photos Only") },
+                        onClick = { onSelectFilter(GalleryFilter.PHOTOS); moreMenuExpanded = false }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Filter: Videos Only") },
+                        onClick = { onSelectFilter(GalleryFilter.VIDEOS); moreMenuExpanded = false }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Filter: Cloud Synced Only") },
+                        onClick = { onSelectFilter(GalleryFilter.BACKED_UP); moreMenuExpanded = false }
+                    )
+                    androidx.compose.material3.HorizontalDivider()
+
+                    // Sort
+                    DropdownMenuItem(
+                        text = { Text("Sort: Newest first") },
+                        onClick = { onSortChange(GallerySortOrder.NEWEST_FIRST); moreMenuExpanded = false }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Sort: Oldest first") },
+                        onClick = { onSortChange(GallerySortOrder.OLDEST_FIRST); moreMenuExpanded = false }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Sort: Largest first") },
+                        onClick = { onSortChange(GallerySortOrder.LARGEST_FIRST); moreMenuExpanded = false }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Sort: Name (A-Z)") },
+                        onClick = { onSortChange(GallerySortOrder.NAME_A_TO_Z); moreMenuExpanded = false }
+                    )
+                }
+            }
+        }
+    }
+}
+
+// -----------------------------------------------------------------------------
+// 3. Memories Stories Carousel (Horizontal Cards with Gradient Borders)
+// -----------------------------------------------------------------------------
+@Composable
+private fun MemoriesCarousel(
+    memories: List<StoryMemory>,
+    onStoryClick: (StoryMemory) -> Unit
+) {
+    LazyRow(
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        items(memories, key = { it.id }) { story ->
+            val gradientBrush = remember(story.gradientColors) {
+                Brush.linearGradient(
+                    colors = story.gradientColors.map { Color(it) }
+                )
+            }
+
+            Box(
+                modifier = Modifier
+                    .width(112.dp)
+                    .height(160.dp)
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(gradientBrush)
+                    .padding(2.5.dp)
+                    .clickable { onStoryClick(story) }
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clip(RoundedCornerShape(21.5.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                ) {
+                    val preview = story.previewItem
+                    val context = LocalContext.current
+                    val imageRequest = remember(preview.localMediaUri, preview.thumbnailUri) {
+                        coil.request.ImageRequest.Builder(context)
+                            .data(preview.localMediaUri ?: preview.thumbnailUri)
+                            .crossfade(true)
+                            .size(300, 420)
+                            .build()
+                    }
+
+                    AsyncImage(
+                        model = imageRequest,
+                        contentDescription = story.title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+
+                    // Dark gradient overlay
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                Brush.verticalGradient(
+                                    colors = listOf(
+                                        Color.Black.copy(alpha = 0.15f),
+                                        Color.Transparent,
+                                        Color.Black.copy(alpha = 0.85f)
+                                    )
+                                )
+                            )
+                    )
+
+                    // Story tag (top-left)
+                    Surface(
+                        shape = RoundedCornerShape(4.dp),
+                        color = Color.Black.copy(alpha = 0.45f),
+                        modifier = Modifier
+                            .padding(8.dp)
+                            .align(Alignment.TopStart)
+                    ) {
+                        Text(
+                            text = story.tag.uppercase(),
+                            color = Color.White.copy(alpha = 0.9f),
+                            fontSize = 8.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+                        )
+                    }
+
+                    // Story title (bottom-left)
+                    Text(
+                        text = story.title,
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        lineHeight = 15.sp,
+                        maxLines = 2,
+                        modifier = Modifier
+                            .padding(8.dp)
+                            .align(Alignment.BottomStart)
+                    )
+                }
+            }
+        }
+    }
+}
+
+// -----------------------------------------------------------------------------
+// 4. Zoom View Segment Control (Years / Months / Days / All photos)
+// -----------------------------------------------------------------------------
+@Composable
+private fun ZoomSegmentControl(
+    currentZoom: GalleryZoomLevel,
+    onZoomSelect: (GalleryZoomLevel) -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Surface(
+            shape = CircleShape,
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+            shadowElevation = 1.dp,
+            border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.1f))
+        ) {
+            Row(
+                modifier = Modifier.padding(3.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                ZoomPill(
+                    title = "Years",
+                    isSelected = currentZoom == GalleryZoomLevel.YEARS,
+                    onClick = { onZoomSelect(GalleryZoomLevel.YEARS) }
+                )
+                ZoomPill(
+                    title = "Months",
+                    isSelected = currentZoom == GalleryZoomLevel.MONTHS,
+                    onClick = { onZoomSelect(GalleryZoomLevel.MONTHS) }
+                )
+                ZoomPill(
+                    title = "Days",
+                    isSelected = currentZoom == GalleryZoomLevel.DAYS,
+                    onClick = { onZoomSelect(GalleryZoomLevel.DAYS) }
+                )
+                ZoomPill(
+                    title = "All photos",
+                    isSelected = currentZoom == GalleryZoomLevel.ALL_PHOTOS,
+                    onClick = { onZoomSelect(GalleryZoomLevel.ALL_PHOTOS) }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ZoomPill(
+    title: String,
+    isSelected: Boolean,
+    onClick: () -> Unit
+) {
+    Surface(
+        shape = CircleShape,
+        color = if (isSelected) MaterialTheme.colorScheme.surface else Color.Transparent,
+        shadowElevation = if (isSelected) 1.5.dp else 0.dp,
+        modifier = Modifier.clickable(onClick = onClick)
+    ) {
         Text(
-            text = "$totalCount items • $totalSizeFormatted",
+            text = title,
             style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
+            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+            color = if (isSelected) BrandBlue else MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
         )
     }
 }
 
+// -----------------------------------------------------------------------------
+// Timeline Date Header
+// -----------------------------------------------------------------------------
 @Composable
-private fun FilterChipsRow(
-    currentFilter: GalleryFilter,
-    onSelectFilter: (GalleryFilter) -> Unit
+private fun TimelineDateHeader(
+    title: String,
+    subtitle: String,
+    isSelectionMode: Boolean,
+    onSelectGroup: () -> Unit
 ) {
-    LazyRow(
-        contentPadding = PaddingValues(horizontal = 16.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        modifier = Modifier.padding(vertical = 4.dp)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 12.dp, end = 12.dp, top = 14.dp, bottom = 4.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.Bottom
     ) {
-        items(GalleryFilter.values()) { filter ->
-            val isSelected = currentFilter == filter
-            FilterChip(
-                selected = isSelected,
-                onClick = { onSelectFilter(filter) },
-                label = {
-                    Text(
-                        text = when (filter) {
-                            GalleryFilter.ALL -> "All Media"
-                            GalleryFilter.PHOTOS -> "Photos"
-                            GalleryFilter.VIDEOS -> "Videos"
-                            GalleryFilter.BACKED_UP -> "Cloud Synced"
-                            GalleryFilter.LOCAL_ONLY -> "Device Only"
-                        },
-                        fontSize = 12.sp,
-                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
-                    )
-                },
-                colors = FilterChipDefaults.filterChipColors(
-                    selectedContainerColor = BrandBlue.copy(alpha = 0.18f),
-                    selectedLabelColor = BrandBlue
-                )
+        Column {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onBackground
             )
+            if (subtitle.isNotBlank()) {
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
         }
+
+        Text(
+            text = "Select",
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = BrandBlue,
+            modifier = Modifier
+                .clip(RoundedCornerShape(6.dp))
+                .clickable(onClick = onSelectGroup)
+                .padding(horizontal = 6.dp, vertical = 2.dp)
+        )
     }
 }
 
+// -----------------------------------------------------------------------------
+// Google Photos Staggered / Mosaic Grid Item
+// -----------------------------------------------------------------------------
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun GalleryGridItem(
+private fun GooglePhotosGridItem(
     item: MediaItem,
     isSelectionMode: Boolean,
     isSelected: Boolean,
+    isHero: Boolean,
     onClick: () -> Unit,
-    onLongClick: () -> Unit
+    onLongClick: () -> Unit,
+    onSelectClick: () -> Unit
 ) {
     Box(
         modifier = Modifier
-            .aspectRatio(1f)
+            .aspectRatio(if (isHero) 1.4f else 1f)
             .clip(RoundedCornerShape(8.dp))
             .background(MaterialTheme.colorScheme.surfaceVariant)
             .then(
@@ -820,7 +1180,7 @@ private fun GalleryGridItem(
                 coil.request.ImageRequest.Builder(context)
                     .data(item.localMediaUri ?: item.thumbnailUri)
                     .crossfade(true)
-                    .size(300, 300)
+                    .size(if (isHero) 600 else 300, if (isHero) 600 else 300)
                     .build()
             }
             AsyncImage(
@@ -840,16 +1200,17 @@ private fun GalleryGridItem(
             }
         }
 
-        // Selection Checkbox Badge
-        if (isSelectionMode) {
+        // Top-left Google Photos Selection Circle (visible in selection mode or clickable)
+        if (isSelectionMode || isSelected) {
             Box(
                 modifier = Modifier
-                    .align(Alignment.TopEnd)
+                    .align(Alignment.TopStart)
                     .padding(6.dp)
-                    .size(22.dp)
+                    .size(24.dp)
                     .clip(CircleShape)
-                    .background(if (isSelected) BrandBlue else Color.Black.copy(alpha = 0.5f))
-                    .border(1.5.dp, Color.White, CircleShape),
+                    .background(if (isSelected) BrandBlue else Color.Black.copy(alpha = 0.45f))
+                    .border(1.5.dp, Color.White, CircleShape)
+                    .clickable(onClick = onSelectClick),
                 contentAlignment = Alignment.Center
             ) {
                 if (isSelected) {
@@ -857,77 +1218,189 @@ private fun GalleryGridItem(
                         imageVector = Icons.Default.Check,
                         contentDescription = "Selected",
                         tint = Color.White,
-                        modifier = Modifier.size(14.dp)
+                        modifier = Modifier.size(15.dp)
                     )
-                }
-            }
-        } else {
-            // Normal Badges: Video indicator + Cloud status
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(6.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                if (item.mediaType == MediaType.VIDEO) {
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(Color.Black.copy(alpha = 0.6f))
-                            .padding(horizontal = 4.dp, vertical = 2.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.PlayCircle,
-                            contentDescription = "Video",
-                            tint = Color.White,
-                            modifier = Modifier.size(12.dp)
-                        )
-                    }
-                } else {
-                    Spacer(modifier = Modifier.width(1.dp))
-                }
-
-                if (item.backupStatus == BackupStatus.BACKED_UP) {
-                    Box(
-                        modifier = Modifier
-                            .size(18.dp)
-                            .clip(CircleShape)
-                            .background(SuccessGreen),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.CheckCircle,
-                            contentDescription = "Backed up",
-                            tint = Color.White,
-                            modifier = Modifier.size(12.dp)
-                        )
-                    }
                 }
             }
         }
 
-        // Bottom Drive account tag
-        if (!item.driveAccountEmail.isNullOrBlank()) {
-            Box(
+        // Video Indicator (top-right)
+        if (item.mediaType == MediaType.VIDEO) {
+            Surface(
+                shape = RoundedCornerShape(4.dp),
+                color = Color.Black.copy(alpha = 0.65f),
                 modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .padding(4.dp)
-                    .clip(RoundedCornerShape(4.dp))
-                    .background(Color.Black.copy(alpha = 0.7f))
-                    .padding(horizontal = 5.dp, vertical = 2.dp)
+                    .align(Alignment.TopEnd)
+                    .padding(6.dp)
             ) {
-                Text(
-                    text = item.driveAccountEmail.substringBefore("@"),
-                    style = MaterialTheme.typography.labelSmall,
-                    fontSize = 9.sp,
-                    color = Color.White
-                )
+                Row(
+                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.PlayCircle,
+                        contentDescription = "Video",
+                        tint = Color.White,
+                        modifier = Modifier.size(12.dp)
+                    )
+                }
+            }
+        }
+
+        // Bottom status badges: Backed-up checkmark & account tag
+        Row(
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (!item.driveAccountEmail.isNullOrBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(4.dp),
+                    color = Color.Black.copy(alpha = 0.65f),
+                    modifier = Modifier.padding(end = 4.dp)
+                ) {
+                    Text(
+                        text = item.driveAccountEmail.substringBefore("@"),
+                        style = MaterialTheme.typography.labelSmall,
+                        fontSize = 8.sp,
+                        color = Color.White,
+                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                    )
+                }
+            }
+
+            if (item.backupStatus == BackupStatus.BACKED_UP) {
+                Box(
+                    modifier = Modifier
+                        .size(18.dp)
+                        .clip(CircleShape)
+                        .background(SuccessGreen),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.CheckCircle,
+                        contentDescription = "Backed up",
+                        tint = Color.White,
+                        modifier = Modifier.size(12.dp)
+                    )
+                }
             }
         }
     }
 }
 
+// -----------------------------------------------------------------------------
+// 7. Floating Selection Drawer (#selection-bar)
+// -----------------------------------------------------------------------------
+@Composable
+private fun FloatingSelectionDrawer(
+    selectedCount: Int,
+    selectedSizeBytes: Long,
+    hasBackedUpItems: Boolean,
+    isAllSelected: Boolean,
+    onClose: () -> Unit,
+    onSelectAllToggle: () -> Unit,
+    onShare: () -> Unit,
+    onBackup: () -> Unit,
+    onDeleteCloudOnly: () -> Unit,
+    onDeleteEverywhere: () -> Unit
+) {
+    Surface(
+        shape = CircleShape,
+        color = Color(0xFF1E1F23),
+        shadowElevation = 8.dp,
+        border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.15f)),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            // Left: Close + Count
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = onClose, modifier = Modifier.size(34.dp)) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = "Cancel selection",
+                        tint = Color.White,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                Spacer(modifier = Modifier.width(6.dp))
+                Column {
+                    Text(
+                        text = "$selectedCount selected",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White
+                    )
+                    if (selectedSizeBytes > 0) {
+                        Text(
+                            text = FileSizeFormatter.format(selectedSizeBytes),
+                            style = MaterialTheme.typography.labelSmall,
+                            fontSize = 10.sp,
+                            color = Color.White.copy(alpha = 0.7f)
+                        )
+                    }
+                }
+            }
+
+            // Right: Actions
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = onSelectAllToggle, modifier = Modifier.size(36.dp)) {
+                    Icon(
+                        imageVector = Icons.Default.SelectAll,
+                        contentDescription = if (isAllSelected) "Deselect all" else "Select all",
+                        tint = if (isAllSelected) BrandBlue else Color.White,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                IconButton(onClick = onShare, modifier = Modifier.size(36.dp)) {
+                    Icon(
+                        imageVector = Icons.Default.Share,
+                        contentDescription = "Share",
+                        tint = Color.White,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                IconButton(onClick = onBackup, modifier = Modifier.size(36.dp)) {
+                    Icon(
+                        imageVector = Icons.Default.CloudUpload,
+                        contentDescription = "Backup",
+                        tint = BrandBlue,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                if (hasBackedUpItems) {
+                    IconButton(onClick = onDeleteCloudOnly, modifier = Modifier.size(36.dp)) {
+                        Icon(
+                            imageVector = Icons.Default.CloudOff,
+                            contentDescription = "Delete from Cloud Only",
+                            tint = WarningAmber,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+                IconButton(onClick = onDeleteEverywhere, modifier = Modifier.size(36.dp)) {
+                    Icon(
+                        imageVector = Icons.Default.Delete,
+                        contentDescription = "Delete",
+                        tint = DangerRed,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+// -----------------------------------------------------------------------------
+// Empty Gallery View
+// -----------------------------------------------------------------------------
 @Composable
 private fun EmptyGalleryView(
     hasSearch: Boolean,
@@ -951,7 +1424,7 @@ private fun EmptyGalleryView(
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
-                    imageVector = if (hasSearch) Icons.Default.Search else Icons.Default.PhotoCamera,
+                    imageVector = if (hasSearch) Icons.Default.Search else Icons.Default.PhotoLibrary,
                     contentDescription = null,
                     tint = BrandBlue,
                     modifier = Modifier.size(40.dp)
@@ -990,6 +1463,9 @@ private fun EmptyGalleryView(
     }
 }
 
+// -----------------------------------------------------------------------------
+// Media Details Bottom Sheet
+// -----------------------------------------------------------------------------
 @Composable
 private fun MediaDetailsSheet(
     item: MediaItem,
@@ -1039,7 +1515,7 @@ private fun MediaDetailsSheet(
 
         Spacer(modifier = Modifier.height(18.dp))
 
-        // Metadata grid
+        // Metadata Card
         Card(
             shape = RoundedCornerShape(16.dp),
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
@@ -1061,7 +1537,7 @@ private fun MediaDetailsSheet(
 
         Spacer(modifier = Modifier.height(20.dp))
 
-        // Actions: Upload (if local only), Delete from Cloud only, & Delete
+        // Actions
         Column(
             modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -1110,6 +1586,9 @@ private fun MediaDetailsSheet(
     }
 }
 
+// -----------------------------------------------------------------------------
+// Share Helper
+// -----------------------------------------------------------------------------
 private fun shareMediaItems(context: Context, items: List<MediaItem>) {
     if (items.isEmpty()) return
     try {
@@ -1144,6 +1623,9 @@ private fun shareMediaItems(context: Context, items: List<MediaItem>) {
     }
 }
 
+// -----------------------------------------------------------------------------
+// Video Player Composable
+// -----------------------------------------------------------------------------
 @Composable
 private fun VideoPlayer(
     uriString: String,
@@ -1218,6 +1700,9 @@ private fun VideoPlayer(
     }
 }
 
+// -----------------------------------------------------------------------------
+// Fullscreen Media Viewer
+// -----------------------------------------------------------------------------
 @Composable
 private fun MediaViewer(
     item: MediaItem,
@@ -1291,7 +1776,6 @@ private fun MediaViewer(
             }
 
             Row(verticalAlignment = Alignment.CenterVertically) {
-                // If it's a video, allow opening in external app
                 if (item.mediaType == MediaType.VIDEO && !item.localMediaUri.isNullOrBlank()) {
                     IconButton(
                         onClick = {
@@ -1314,7 +1798,6 @@ private fun MediaViewer(
                     }
                 }
 
-                // Info / Details sheet button
                 IconButton(onClick = onShowDetails) {
                     Icon(
                         imageVector = Icons.Default.Info,
@@ -1335,12 +1818,10 @@ private fun MediaViewer(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceEvenly
         ) {
-            // Share
             IconButton(onClick = onShare) {
                 Icon(imageVector = Icons.Default.Share, contentDescription = "Share", tint = Color.White)
             }
 
-            // Backup or Cloud status
             if (item.backupStatus != BackupStatus.BACKED_UP) {
                 IconButton(onClick = onBackup) {
                     Icon(imageVector = Icons.Default.CloudUpload, contentDescription = "Backup", tint = Color.White)
@@ -1351,13 +1832,11 @@ private fun MediaViewer(
                 }
             }
 
-            // Delete Options
             IconButton(onClick = { showDeleteChoicesDialog = true }) {
                 Icon(imageVector = Icons.Default.Delete, contentDescription = "Delete", tint = DangerRed)
             }
         }
 
-        // Cloud delete confirmation dialog
         if (showCloudDeleteConfirm) {
             AlertDialog(
                 onDismissRequest = { showCloudDeleteConfirm = false },
@@ -1384,7 +1863,6 @@ private fun MediaViewer(
             )
         }
 
-        // Delete choices dialog
         if (showDeleteChoicesDialog) {
             AlertDialog(
                 onDismissRequest = { showDeleteChoicesDialog = false },
@@ -1451,6 +1929,9 @@ private fun MediaViewer(
     }
 }
 
+// -----------------------------------------------------------------------------
+// Detail Row Helper
+// -----------------------------------------------------------------------------
 @Composable
 private fun DetailRow(label: String, value: String) {
     Row(

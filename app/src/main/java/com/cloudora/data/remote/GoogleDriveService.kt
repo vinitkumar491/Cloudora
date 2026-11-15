@@ -28,6 +28,12 @@ interface GoogleDriveService {
     ): DriveFile
     suspend fun getFileMetadata(authToken: String, fileId: String): DriveFile?
     suspend fun deleteFile(authToken: String, fileId: String): Boolean
+    suspend fun uploadOrUpdateJsonFile(
+        authToken: String,
+        name: String,
+        jsonContent: String,
+        parentFolderId: String? = null
+    ): DriveFile
 }
 
 class GoogleDriveServiceImpl(
@@ -286,6 +292,82 @@ class GoogleDriveServiceImpl(
             }
         } catch (e: Exception) {
             Log.e(TAG, "Error deleting file $fileId: ${e.message}", e)
+            throw e
+        }
+    }
+
+    override suspend fun uploadOrUpdateJsonFile(
+        authToken: String,
+        name: String,
+        jsonContent: String,
+        parentFolderId: String?
+    ): DriveFile = withContext(Dispatchers.IO) {
+        if (authToken.isBlank()) {
+            throw IllegalArgumentException("Auth token cannot be blank for json upload")
+        }
+
+        try {
+            val queryParam = if (!parentFolderId.isNullOrBlank()) {
+                "name = '$name' and '$parentFolderId' in parents and trashed = false"
+            } else {
+                "name = '$name' and trashed = false"
+            }
+
+            val url = okhttp3.HttpUrl.Builder()
+                .scheme("https")
+                .host("www.googleapis.com")
+                .addPathSegments("drive/v3/files")
+                .addQueryParameter("q", queryParam)
+                .addQueryParameter("fields", "files(id, name)")
+                .addQueryParameter("spaces", "drive")
+                .build()
+
+            val searchRequest = Request.Builder()
+                .url(url)
+                .header("Authorization", "Bearer $authToken")
+                .get()
+                .build()
+
+            val existingFileId = client.newCall(searchRequest).execute().use { response ->
+                if (response.isSuccessful) {
+                    val body = response.body?.string()
+                    val listResponse = gson.fromJson(body, DriveFileListResponse::class.java)
+                    listResponse?.files?.firstOrNull()?.id
+                } else {
+                    null
+                }
+            }
+
+            val requestBody = jsonContent.toRequestBody("application/json; charset=UTF-8".toMediaTypeOrNull())
+
+            if (!existingFileId.isNullOrBlank()) {
+                val updateUrl = "https://www.googleapis.com/upload/drive/v3/files/$existingFileId?uploadType=media&fields=id,name"
+                val updateRequest = Request.Builder()
+                    .url(updateUrl)
+                    .header("Authorization", "Bearer $authToken")
+                    .patch(requestBody)
+                    .build()
+
+                client.newCall(updateRequest).execute().use { response ->
+                    if (!response.isSuccessful) {
+                        throw IllegalStateException("Drive file update failed: ${response.code} - ${response.message}")
+                    }
+                    val body = response.body?.string() ?: throw IllegalStateException("Empty response body on update")
+                    gson.fromJson(body, DriveFile::class.java) ?: DriveFile(id = existingFileId, name = name, mimeType = "application/json")
+                }
+            } else {
+                val bytes = jsonContent.toByteArray(Charsets.UTF_8)
+                uploadFile(
+                    authToken = authToken,
+                    name = name,
+                    mimeType = "application/json",
+                    contentStream = bytes.inputStream(),
+                    contentLength = bytes.size.toLong(),
+                    parentFolderId = parentFolderId
+                )
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Error uploading/updating json file $name: ${e.message}", e)
             throw e
         }
     }
