@@ -317,6 +317,7 @@ class GalleryViewModel(
                                 android.util.Log.w("GalleryViewModel", "Drive file delete skipped: ${e.message}")
                             }
                         }
+                        container.accountRepository.syncAccountQuota(account.accountId)
                     }
                 }
                 container.mediaRepository.deleteMedia(mediaItem.mediaId)
@@ -326,6 +327,94 @@ class GalleryViewModel(
                 _statusMessage.value = "Removed ${mediaItem.fileName}"
             } catch (e: Exception) {
                 _statusMessage.value = "Failed to remove: ${e.message}"
+            }
+        }
+    }
+
+    fun deleteCloudBackupOnly(mediaItem: MediaItem) {
+        viewModelScope.launch {
+            try {
+                if (!mediaItem.driveFileId.isNullOrBlank() && !mediaItem.driveAccountId.isNullOrBlank()) {
+                    val account = container.accountRepository.getAccountById(mediaItem.driveAccountId)
+                    if (account != null) {
+                        val token = when (val outcome = container.googleAuthManager.authorizeAccount(account.email)) {
+                            is AuthAuthorizeOutcome.Success -> outcome.accessToken
+                            else -> container.tokenStorage.getAccountToken(account.accountId)
+                        }
+                        if (!token.isNullOrBlank()) {
+                            try {
+                                container.driveService.deleteFile(token, mediaItem.driveFileId)
+                            } catch (e: Exception) {
+                                android.util.Log.w("GalleryViewModel", "Drive file delete skipped: ${e.message}")
+                            }
+                        }
+                        container.accountRepository.syncAccountQuota(account.accountId)
+                    }
+                }
+                container.mediaRepository.clearCloudBackup(mediaItem.mediaId)
+                if (_selectedMediaItem.value?.mediaId == mediaItem.mediaId) {
+                    _selectedMediaItem.value = _selectedMediaItem.value?.copy(
+                        backupStatus = BackupStatus.LOCAL_ONLY,
+                        verificationStatus = com.cloudora.domain.model.VerificationStatus.UNVERIFIED,
+                        driveAccountId = null,
+                        driveAccountEmail = null,
+                        driveFileId = null
+                    )
+                }
+                _statusMessage.value = "Removed cloud backup for ${mediaItem.fileName}"
+            } catch (e: Exception) {
+                _statusMessage.value = "Failed to remove cloud backup: ${e.message}"
+            }
+        }
+    }
+
+    fun batchDeleteCloudBackupOnly() {
+        viewModelScope.launch {
+            val selectedIds = _selectedItemIds.value
+            if (selectedIds.isEmpty()) return@launch
+
+            _isPerformingBatchAction.value = true
+            try {
+                val backedUpItems = uiState.value.allMedia.filter {
+                    selectedIds.contains(it.mediaId) &&
+                        it.backupStatus == BackupStatus.BACKED_UP &&
+                        !it.driveFileId.isNullOrBlank()
+                }
+
+                val itemsByAccount = backedUpItems.groupBy { it.driveAccountId }
+                val clearedMediaIds = mutableListOf<String>()
+
+                for ((accountId, items) in itemsByAccount) {
+                    if (accountId == null) continue
+                    val account = container.accountRepository.getAccountById(accountId) ?: continue
+                    val token = when (val outcome = container.googleAuthManager.authorizeAccount(account.email)) {
+                        is AuthAuthorizeOutcome.Success -> outcome.accessToken
+                        else -> container.tokenStorage.getAccountToken(account.accountId)
+                    } ?: continue
+
+                    for (item in items) {
+                        val fileId = item.driveFileId ?: continue
+                        try {
+                            container.driveService.deleteFile(token, fileId)
+                            clearedMediaIds.add(item.mediaId)
+                        } catch (e: Exception) {
+                            android.util.Log.w("GalleryViewModel", "Failed to delete remote file $fileId: ${e.message}")
+                        }
+                    }
+                    container.accountRepository.syncAccountQuota(accountId)
+                }
+
+                if (clearedMediaIds.isNotEmpty()) {
+                    container.mediaRepository.clearMultipleCloudBackup(clearedMediaIds)
+                    _statusMessage.value = "Removed cloud backup for ${clearedMediaIds.size} files"
+                } else {
+                    _statusMessage.value = "No cloud backups found among selected items"
+                }
+                clearSelection()
+            } catch (e: Exception) {
+                _statusMessage.value = "Batch cloud deletion failed: ${e.message}"
+            } finally {
+                _isPerformingBatchAction.value = false
             }
         }
     }

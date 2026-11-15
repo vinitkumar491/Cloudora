@@ -1,5 +1,11 @@
 package com.cloudora.feature.gallery
 
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.widget.MediaController
+import android.widget.VideoView
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -28,20 +34,25 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDone
+import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.CloudQueue
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SelectAll
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Sort
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.Videocam
@@ -80,9 +91,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import coil.compose.AsyncImage
 import com.cloudora.core.theme.BrandBlue
 import com.cloudora.core.theme.DangerRed
@@ -100,13 +113,43 @@ fun GalleryScreen(
     viewModel: GalleryViewModel,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     val uiState by viewModel.uiState.collectAsState()
     val sheetState = rememberModalBottomSheetState()
     val snackbarHostState = remember { SnackbarHostState() }
 
+    var showDetailsSheet by remember { mutableStateOf(false) }
     var showBatchDeleteDialog by remember { mutableStateOf(false) }
+    var showBatchCloudDeleteDialog by remember { mutableStateOf(false) }
     var itemToDelete by remember { mutableStateOf<MediaItem?>(null) }
+    var itemToDeleteCloudOnly by remember { mutableStateOf<MediaItem?>(null) }
     var deleteFromCloudCheckbox by remember { mutableStateOf(true) }
+
+    val selectedItems = remember(uiState.allMedia, uiState.selectedItemIds) {
+        uiState.allMedia.filter { uiState.selectedItemIds.contains(it.mediaId) }
+    }
+    val selectedSizeBytes = remember(selectedItems) {
+        selectedItems.sumOf { it.fileSize }
+    }
+    val hasBackedUpSelected = remember(selectedItems) {
+        selectedItems.any { it.backupStatus == BackupStatus.BACKED_UP && !it.driveFileId.isNullOrBlank() }
+    }
+    val allVisibleItems = remember(uiState.filteredGroups) {
+        uiState.filteredGroups.flatMap { it.items }
+    }
+    val isAllSelected = remember(allVisibleItems, uiState.selectedItemIds) {
+        allVisibleItems.isNotEmpty() && uiState.selectedItemIds.size >= allVisibleItems.size
+    }
+
+    // Intercept back button when fullscreen media viewer is active so it closes the viewer,
+    // rather than navigating away from the gallery and losing scroll position.
+    BackHandler(enabled = uiState.selectedMediaItem != null) {
+        if (showDetailsSheet) {
+            showDetailsSheet = false
+        } else {
+            viewModel.selectMedia(null)
+        }
+    }
 
     LaunchedEffect(uiState.statusMessage) {
         uiState.statusMessage?.let {
@@ -125,9 +168,20 @@ fun GalleryScreen(
             if (uiState.isSelectionMode) {
                 SelectionTopBar(
                     selectedCount = uiState.selectedItemIds.size,
-                    onSelectAll = { viewModel.selectAllVisible() },
+                    selectedSizeBytes = selectedSizeBytes,
+                    hasBackedUpItems = hasBackedUpSelected,
+                    isAllSelected = isAllSelected,
+                    onSelectAllToggle = {
+                        if (isAllSelected) {
+                            viewModel.clearSelection()
+                        } else {
+                            viewModel.selectAllVisible()
+                        }
+                    },
                     onCloseSelection = { viewModel.clearSelection() },
+                    onShare = { shareMediaItems(context, selectedItems) },
                     onBatchBackup = { viewModel.batchBackupSelected() },
+                    onBatchDeleteCloudOnly = { showBatchCloudDeleteDialog = true },
                     onBatchDelete = { showBatchDeleteDialog = true }
                 )
             } else {
@@ -223,23 +277,76 @@ fun GalleryScreen(
                 .align(Alignment.BottomCenter)
                 .padding(bottom = 72.dp)
         )
+
+        // Fullscreen Interactive Media Viewer (Photos + Videos with Playback)
+        uiState.selectedMediaItem?.let { item ->
+            MediaViewer(
+                item = item,
+                onClose = { viewModel.selectMedia(null) },
+                onShare = { shareMediaItems(context, listOf(item)) },
+                onBackup = { viewModel.triggerBackup(item) },
+                onDeleteCloudOnly = { itemToDeleteCloudOnly = item },
+                onDeleteDeviceOnly = {
+                    viewModel.deleteMediaItem(item, deleteFromCloud = false)
+                },
+                onDeleteEverywhere = {
+                    viewModel.deleteMediaItem(item, deleteFromCloud = true)
+                },
+                onShowDetails = { showDetailsSheet = true }
+            )
+        }
     }
 
     // Single Item Details Bottom Sheet
-    uiState.selectedMediaItem?.let { item ->
+    if (showDetailsSheet && uiState.selectedMediaItem != null) {
+        val item = uiState.selectedMediaItem!!
         ModalBottomSheet(
-            onDismissRequest = { viewModel.selectMedia(null) },
+            onDismissRequest = { showDetailsSheet = false },
             sheetState = sheetState
         ) {
             MediaDetailsSheet(
                 item = item,
                 onBackupClick = { viewModel.triggerBackup(item) },
+                onDeleteCloudClick = {
+                    itemToDeleteCloudOnly = item
+                    showDetailsSheet = false
+                },
                 onDeleteClick = {
                     itemToDelete = item
+                    showDetailsSheet = false
                 },
-                onDismiss = { viewModel.selectMedia(null) }
+                onDismiss = { showDetailsSheet = false }
             )
         }
+    }
+
+    // Delete Cloud Backup Only Confirmation Dialog
+    itemToDeleteCloudOnly?.let { item ->
+        AlertDialog(
+            onDismissRequest = { itemToDeleteCloudOnly = null },
+            title = { Text("Delete Cloud Backup Only?") },
+            text = {
+                Text(
+                    "This will delete the uploaded backup of ${item.fileName} from Google Drive (${item.driveAccountEmail?.substringBefore("@") ?: "Cloud"}), freeing up your cloud storage.\n\nThe original file on this device will NOT be deleted."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.deleteCloudBackupOnly(item)
+                        itemToDeleteCloudOnly = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = WarningAmber)
+                ) {
+                    Text("Delete from Cloud")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { itemToDeleteCloudOnly = null }) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 
     // Single Item Delete Confirmation Dialog
@@ -285,39 +392,89 @@ fun GalleryScreen(
         )
     }
 
-    // Batch Delete Confirmation Dialog
-    if (showBatchDeleteDialog) {
+    // Batch Cloud Delete Confirmation Dialog
+    if (showBatchCloudDeleteDialog) {
+        val backedUpCount = selectedItems.count { it.backupStatus == BackupStatus.BACKED_UP && !it.driveFileId.isNullOrBlank() }
         AlertDialog(
-            onDismissRequest = { showBatchDeleteDialog = false },
-            title = { Text("Delete ${uiState.selectedItemIds.size} Items?") },
+            onDismissRequest = { showBatchCloudDeleteDialog = false },
+            title = { Text("Delete Cloud Backups Only?") },
             text = {
-                Column {
-                    Text("This will remove the selected files from your unified gallery.")
-                    Spacer(modifier = Modifier.height(12.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        androidx.compose.material3.Checkbox(
-                            checked = deleteFromCloudCheckbox,
-                            onCheckedChange = { deleteFromCloudCheckbox = it }
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            "Also remove backed up copies from connected Google Drives",
-                            style = MaterialTheme.typography.bodySmall
-                        )
-                    }
-                }
+                Text("This will remove the backed up copies of $backedUpCount selected items from your Google Drive accounts, freeing up cloud space.\n\nYour local files on this phone will NOT be deleted.")
             },
             confirmButton = {
                 Button(
                     onClick = {
-                        viewModel.batchDeleteSelected(deleteFromCloud = deleteFromCloudCheckbox)
-                        showBatchDeleteDialog = false
+                        viewModel.batchDeleteCloudBackupOnly()
+                        showBatchCloudDeleteDialog = false
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = DangerRed)
+                    colors = ButtonDefaults.buttonColors(containerColor = WarningAmber)
                 ) {
-                    Text("Delete Selected")
+                    Text("Delete from Cloud")
                 }
             },
+            dismissButton = {
+                TextButton(onClick = { showBatchCloudDeleteDialog = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    // Batch Delete Dialog with options
+    if (showBatchDeleteDialog) {
+        AlertDialog(
+            onDismissRequest = { showBatchDeleteDialog = false },
+            title = { Text("Delete ${selectedItems.size} Selected Items") },
+            text = {
+                Column {
+                    Text("Choose how you want to delete the selected items:")
+                    Spacer(modifier = Modifier.height(16.dp))
+
+                    if (hasBackedUpSelected) {
+                        OutlinedButton(
+                            onClick = {
+                                viewModel.batchDeleteCloudBackupOnly()
+                                showBatchDeleteDialog = false
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Default.CloudOff, contentDescription = null, tint = WarningAmber)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Delete from Cloud Only (Keep on phone)")
+                        }
+                        Spacer(modifier = Modifier.height(8.dp))
+                    }
+
+                    OutlinedButton(
+                        onClick = {
+                            viewModel.batchDeleteSelected(deleteFromCloud = false)
+                            showBatchDeleteDialog = false
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Default.Delete, contentDescription = null, tint = DangerRed)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Delete from Device Only")
+                    }
+
+                    if (hasBackedUpSelected) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Button(
+                            onClick = {
+                                viewModel.batchDeleteSelected(deleteFromCloud = true)
+                                showBatchDeleteDialog = false
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = DangerRed),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Default.Delete, contentDescription = null, tint = Color.White)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Delete Everywhere (Phone & Cloud)")
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
             dismissButton = {
                 TextButton(onClick = { showBatchDeleteDialog = false }) {
                     Text("Cancel")
@@ -330,9 +487,14 @@ fun GalleryScreen(
 @Composable
 private fun SelectionTopBar(
     selectedCount: Int,
-    onSelectAll: () -> Unit,
+    selectedSizeBytes: Long,
+    hasBackedUpItems: Boolean,
+    isAllSelected: Boolean,
+    onSelectAllToggle: () -> Unit,
     onCloseSelection: () -> Unit,
+    onShare: () -> Unit,
     onBatchBackup: () -> Unit,
+    onBatchDeleteCloudOnly: () -> Unit,
     onBatchDelete: () -> Unit
 ) {
     Surface(
@@ -342,32 +504,69 @@ private fun SelectionTopBar(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 10.dp),
+                .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = onCloseSelection) {
-                    Icon(imageVector = Icons.Default.Clear, contentDescription = "Cancel selection")
+                    Icon(imageVector = Icons.Default.Close, contentDescription = "Cancel selection")
                 }
                 Spacer(modifier = Modifier.width(4.dp))
-                Text(
-                    text = "$selectedCount selected",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = BrandBlue
-                )
+                Column {
+                    Text(
+                        text = "$selectedCount selected",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = BrandBlue
+                    )
+                    if (selectedSizeBytes > 0) {
+                        Text(
+                            text = FileSizeFormatter.format(selectedSizeBytes),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
             }
 
             Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onSelectAll) {
-                    Icon(imageVector = Icons.Default.SelectAll, contentDescription = "Select all", tint = BrandBlue)
+                IconButton(onClick = onSelectAllToggle) {
+                    Icon(
+                        imageVector = Icons.Default.SelectAll,
+                        contentDescription = if (isAllSelected) "Deselect all" else "Select all",
+                        tint = if (isAllSelected) BrandBlue else MaterialTheme.colorScheme.onSurface
+                    )
+                }
+                IconButton(onClick = onShare) {
+                    Icon(
+                        imageVector = Icons.Default.Share,
+                        contentDescription = "Share selected",
+                        tint = MaterialTheme.colorScheme.onSurface
+                    )
                 }
                 IconButton(onClick = onBatchBackup) {
-                    Icon(imageVector = Icons.Default.CloudUpload, contentDescription = "Backup selected", tint = BrandBlue)
+                    Icon(
+                        imageVector = Icons.Default.CloudUpload,
+                        contentDescription = "Backup selected",
+                        tint = BrandBlue
+                    )
+                }
+                if (hasBackedUpItems) {
+                    IconButton(onClick = onBatchDeleteCloudOnly) {
+                        Icon(
+                            imageVector = Icons.Default.CloudOff,
+                            contentDescription = "Delete Cloud Backup Only",
+                            tint = WarningAmber
+                        )
+                    }
                 }
                 IconButton(onClick = onBatchDelete) {
-                    Icon(imageVector = Icons.Default.Delete, contentDescription = "Delete selected", tint = DangerRed)
+                    Icon(
+                        imageVector = Icons.Default.Delete,
+                        contentDescription = "Delete options",
+                        tint = DangerRed
+                    )
                 }
             }
         }
@@ -783,6 +982,7 @@ private fun EmptyGalleryView(
 private fun MediaDetailsSheet(
     item: MediaItem,
     onBackupClick: () -> Unit,
+    onDeleteCloudClick: () -> Unit,
     onDeleteClick: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -849,10 +1049,10 @@ private fun MediaDetailsSheet(
 
         Spacer(modifier = Modifier.height(20.dp))
 
-        // Actions: Upload (if local only) & Delete
-        Row(
+        // Actions: Upload (if local only), Delete from Cloud only, & Delete
+        Column(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             if (item.backupStatus != BackupStatus.BACKED_UP) {
                 Button(
@@ -860,28 +1060,381 @@ private fun MediaDetailsSheet(
                         onBackupClick()
                         onDismiss()
                     },
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(14.dp)
                 ) {
                     Icon(imageVector = Icons.Default.CloudUpload, contentDescription = null)
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("Upload")
+                    Text("Backup to Cloud")
+                }
+            } else {
+                OutlinedButton(
+                    onClick = {
+                        onDeleteCloudClick()
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = WarningAmber)
+                ) {
+                    Icon(imageVector = Icons.Default.CloudOff, contentDescription = null, tint = WarningAmber)
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Delete Cloud Backup Only (Keep on phone)", color = WarningAmber)
                 }
             }
 
             OutlinedButton(
                 onClick = {
                     onDeleteClick()
-                    onDismiss()
                 },
-                modifier = if (item.backupStatus != BackupStatus.BACKED_UP) Modifier.weight(1f) else Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(14.dp),
                 colors = ButtonDefaults.outlinedButtonColors(contentColor = DangerRed)
             ) {
                 Icon(imageVector = Icons.Default.Delete, contentDescription = null, tint = DangerRed)
                 Spacer(modifier = Modifier.width(6.dp))
-                Text("Delete", color = DangerRed)
+                Text("Delete Media", color = DangerRed)
             }
+        }
+    }
+}
+
+private fun shareMediaItems(context: Context, items: List<MediaItem>) {
+    if (items.isEmpty()) return
+    try {
+        val uris = ArrayList<Uri>()
+        for (item in items) {
+            val uriStr = item.localMediaUri
+            if (!uriStr.isNullOrBlank()) {
+                uris.add(Uri.parse(uriStr))
+            }
+        }
+        if (uris.isEmpty()) return
+
+        val intent = if (uris.size == 1) {
+            Intent(Intent.ACTION_SEND).apply {
+                val mime = items.first().mimeType.ifBlank {
+                    if (items.first().mediaType == MediaType.VIDEO) "video/*" else "image/*"
+                }
+                type = mime
+                putExtra(Intent.EXTRA_STREAM, uris.first())
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+        } else {
+            Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+                type = "*/*"
+                putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+        }
+        context.startActivity(Intent.createChooser(intent, "Share media via"))
+    } catch (e: Exception) {
+        android.util.Log.e("GalleryScreen", "Failed to share media: ${e.message}", e)
+    }
+}
+
+@Composable
+private fun VideoPlayer(
+    uriString: String,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    var isError by remember { mutableStateOf(false) }
+
+    if (isError) {
+        Box(
+            modifier = modifier.fillMaxSize(),
+            contentAlignment = Alignment.Center
+        ) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier.padding(24.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.PlayCircle,
+                    contentDescription = null,
+                    tint = Color.White.copy(alpha = 0.8f),
+                    modifier = Modifier.size(64.dp)
+                )
+                Spacer(modifier = Modifier.height(16.dp))
+                Text(
+                    text = "Unable to play video in embedded player",
+                    color = Color.White,
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.Medium
+                )
+                Spacer(modifier = Modifier.height(16.dp))
+                Button(
+                    onClick = {
+                        try {
+                            val intent = Intent(Intent.ACTION_VIEW).apply {
+                                setDataAndType(Uri.parse(uriString), "video/*")
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            }
+                            context.startActivity(Intent.createChooser(intent, "Play Video With"))
+                        } catch (e: Exception) {
+                            android.util.Log.e("VideoPlayer", "Cannot start external player: ${e.message}")
+                        }
+                    }
+                ) {
+                    Icon(imageVector = Icons.Default.OpenInNew, contentDescription = null)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Open with External Player")
+                }
+            }
+        }
+    } else {
+        AndroidView(
+            factory = { ctx ->
+                VideoView(ctx).apply {
+                    val mediaController = MediaController(ctx)
+                    mediaController.setAnchorView(this)
+                    setMediaController(mediaController)
+                    setOnPreparedListener { mp ->
+                        mp.isLooping = true
+                        start()
+                    }
+                    setOnErrorListener { _, what, extra ->
+                        android.util.Log.e("VideoPlayer", "VideoView error: what=$what extra=$extra")
+                        isError = true
+                        true
+                    }
+                    setVideoURI(Uri.parse(uriString))
+                }
+            },
+            modifier = modifier.fillMaxSize()
+        )
+    }
+}
+
+@Composable
+private fun MediaViewer(
+    item: MediaItem,
+    onClose: () -> Unit,
+    onShare: () -> Unit,
+    onBackup: () -> Unit,
+    onDeleteCloudOnly: () -> Unit,
+    onDeleteDeviceOnly: () -> Unit,
+    onDeleteEverywhere: () -> Unit,
+    onShowDetails: () -> Unit
+) {
+    val context = LocalContext.current
+    var showDeleteChoicesDialog by remember { mutableStateOf(false) }
+    var showCloudDeleteConfirm by remember { mutableStateOf(false) }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black)
+    ) {
+        // Center Content: Video or Image
+        if (item.mediaType == MediaType.VIDEO && !item.localMediaUri.isNullOrBlank()) {
+            VideoPlayer(
+                uriString = item.localMediaUri,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
+            AsyncImage(
+                model = item.localMediaUri ?: item.thumbnailUri,
+                contentDescription = item.fileName,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+
+        // Top Control Bar
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(Color.Black.copy(alpha = 0.55f))
+                .padding(horizontal = 8.dp, vertical = 12.dp)
+                .align(Alignment.TopCenter),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.weight(1f)
+            ) {
+                IconButton(onClick = onClose) {
+                    Icon(
+                        imageVector = Icons.Default.ArrowBack,
+                        contentDescription = "Back",
+                        tint = Color.White
+                    )
+                }
+                Spacer(modifier = Modifier.width(6.dp))
+                Column {
+                    Text(
+                        text = item.fileName,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = Color.White,
+                        maxLines = 1
+                    )
+                    Text(
+                        text = DateTimeUtils.formatFullDate(item.createdAt),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color.White.copy(alpha = 0.7f)
+                    )
+                }
+            }
+
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                // If it's a video, allow opening in external app
+                if (item.mediaType == MediaType.VIDEO && !item.localMediaUri.isNullOrBlank()) {
+                    IconButton(
+                        onClick = {
+                            try {
+                                val intent = Intent(Intent.ACTION_VIEW).apply {
+                                    setDataAndType(Uri.parse(item.localMediaUri), "video/*")
+                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                }
+                                context.startActivity(Intent.createChooser(intent, "Play with"))
+                            } catch (e: Exception) {
+                                android.util.Log.e("MediaViewer", "Error opening external player: ${e.message}")
+                            }
+                        }
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.OpenInNew,
+                            contentDescription = "Open in external video player",
+                            tint = Color.White
+                        )
+                    }
+                }
+
+                // Info / Details sheet button
+                IconButton(onClick = onShowDetails) {
+                    Icon(
+                        imageVector = Icons.Default.Info,
+                        contentDescription = "Details",
+                        tint = Color.White
+                    )
+                }
+            }
+        }
+
+        // Bottom Control Bar
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(Color.Black.copy(alpha = 0.55f))
+                .padding(horizontal = 16.dp, vertical = 14.dp)
+                .align(Alignment.BottomCenter),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceEvenly
+        ) {
+            // Share
+            IconButton(onClick = onShare) {
+                Icon(imageVector = Icons.Default.Share, contentDescription = "Share", tint = Color.White)
+            }
+
+            // Backup or Cloud status
+            if (item.backupStatus != BackupStatus.BACKED_UP) {
+                IconButton(onClick = onBackup) {
+                    Icon(imageVector = Icons.Default.CloudUpload, contentDescription = "Backup", tint = Color.White)
+                }
+            } else {
+                IconButton(onClick = { showCloudDeleteConfirm = true }) {
+                    Icon(imageVector = Icons.Default.CloudOff, contentDescription = "Delete Cloud Backup Only", tint = WarningAmber)
+                }
+            }
+
+            // Delete Options
+            IconButton(onClick = { showDeleteChoicesDialog = true }) {
+                Icon(imageVector = Icons.Default.Delete, contentDescription = "Delete", tint = DangerRed)
+            }
+        }
+
+        // Cloud delete confirmation dialog
+        if (showCloudDeleteConfirm) {
+            AlertDialog(
+                onDismissRequest = { showCloudDeleteConfirm = false },
+                title = { Text("Delete Cloud Backup Only?") },
+                text = {
+                    Text("This will remove this file from Google Drive (${item.driveAccountEmail?.substringBefore("@") ?: "Cloud"}) to free cloud space. The photo/video will remain safely stored on your phone.")
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            onDeleteCloudOnly()
+                            showCloudDeleteConfirm = false
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = WarningAmber)
+                    ) {
+                        Text("Delete Cloud Backup")
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showCloudDeleteConfirm = false }) {
+                        Text("Cancel")
+                    }
+                }
+            )
+        }
+
+        // Delete choices dialog
+        if (showDeleteChoicesDialog) {
+            AlertDialog(
+                onDismissRequest = { showDeleteChoicesDialog = false },
+                title = { Text("Delete Options") },
+                text = {
+                    Column {
+                        Text("Choose where you want to delete ${item.fileName}:")
+                        Spacer(modifier = Modifier.height(16.dp))
+
+                        if (item.backupStatus == BackupStatus.BACKED_UP && !item.driveFileId.isNullOrBlank()) {
+                            OutlinedButton(
+                                onClick = {
+                                    onDeleteCloudOnly()
+                                    showDeleteChoicesDialog = false
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(Icons.Default.CloudOff, contentDescription = null, tint = WarningAmber)
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Delete from Cloud Only (Keep on phone)")
+                            }
+                            Spacer(modifier = Modifier.height(8.dp))
+                        }
+
+                        OutlinedButton(
+                            onClick = {
+                                onDeleteDeviceOnly()
+                                showDeleteChoicesDialog = false
+                                onClose()
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Default.Delete, contentDescription = null, tint = DangerRed)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Delete from Device Only")
+                        }
+
+                        if (item.backupStatus == BackupStatus.BACKED_UP && !item.driveFileId.isNullOrBlank()) {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Button(
+                                onClick = {
+                                    onDeleteEverywhere()
+                                    showDeleteChoicesDialog = false
+                                    onClose()
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = DangerRed),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(Icons.Default.Delete, contentDescription = null, tint = Color.White)
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Delete Everywhere (Phone & Cloud)")
+                            }
+                        }
+                    }
+                },
+                confirmButton = {},
+                dismissButton = {
+                    TextButton(onClick = { showDeleteChoicesDialog = false }) {
+                        Text("Cancel")
+                    }
+                }
+            )
         }
     }
 }

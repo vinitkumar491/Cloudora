@@ -3,6 +3,8 @@ package com.cloudora.data.remote
 import android.util.Log
 import com.google.gson.Gson
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.MultipartBody
@@ -40,6 +42,7 @@ class GoogleDriveServiceImpl(
     companion object {
         private const val TAG = "GoogleDriveService"
         private val folderCache = java.util.concurrent.ConcurrentHashMap<String, String>()
+        private val folderMutex = Mutex()
     }
 
     override suspend fun getAbout(authToken: String): DriveAboutResponse = withContext(Dispatchers.IO) {
@@ -77,82 +80,90 @@ class GoogleDriveServiceImpl(
             throw IllegalArgumentException("Auth token cannot be blank for folder operations")
         }
 
-        // Check in-memory cache first
-        val cached = folderCache[folderName]
+        // Isolate folder cache per token and folder name to prevent cross-account collisions
+        val cacheKey = "${authToken.hashCode()}_$folderName"
+        val cached = folderCache[cacheKey]
         if (!cached.isNullOrBlank()) {
             return@withContext cached
         }
 
-        try {
-            // Search if folder already exists (querying by name, mimeType, and not trashed)
-            val queryParam = "name = '$folderName' and mimeType = 'application/vnd.google-apps.folder' and trashed = false"
-            val url = okhttp3.HttpUrl.Builder()
-                .scheme("https")
-                .host("www.googleapis.com")
-                .addPathSegments("drive/v3/files")
-                .addQueryParameter("q", queryParam)
-                .addQueryParameter("fields", "files(id, name, mimeType)")
-                .addQueryParameter("spaces", "drive")
-                .addQueryParameter("pageSize", "10")
-                .build()
+        folderMutex.withLock {
+            val doubleChecked = folderCache[cacheKey]
+            if (!doubleChecked.isNullOrBlank()) {
+                return@withContext doubleChecked
+            }
 
-            val searchRequest = Request.Builder()
-                .url(url)
-                .header("Authorization", "Bearer $authToken")
-                .get()
-                .build()
+            try {
+                // Search if folder already exists (querying by name, mimeType, and not trashed)
+                val queryParam = "name = '$folderName' and mimeType = 'application/vnd.google-apps.folder' and trashed = false"
+                val url = okhttp3.HttpUrl.Builder()
+                    .scheme("https")
+                    .host("www.googleapis.com")
+                    .addPathSegments("drive/v3/files")
+                    .addQueryParameter("q", queryParam)
+                    .addQueryParameter("fields", "files(id, name, mimeType)")
+                    .addQueryParameter("spaces", "drive")
+                    .addQueryParameter("pageSize", "10")
+                    .build()
 
-            val existingFolderId = client.newCall(searchRequest).execute().use { response ->
-                if (response.isSuccessful) {
-                    val body = response.body?.string()
-                    val listResponse = gson.fromJson(body, DriveFileListResponse::class.java)
-                    val found = listResponse?.files?.firstOrNull()?.id
-                    if (!found.isNullOrBlank()) {
-                        Log.d(TAG, "Found existing Drive folder '$folderName' with ID: $found")
+                val searchRequest = Request.Builder()
+                    .url(url)
+                    .header("Authorization", "Bearer $authToken")
+                    .get()
+                    .build()
+
+                val existingFolderId = client.newCall(searchRequest).execute().use { response ->
+                    if (response.isSuccessful) {
+                        val body = response.body?.string()
+                        val listResponse = gson.fromJson(body, DriveFileListResponse::class.java)
+                        val found = listResponse?.files?.firstOrNull()?.id
+                        if (!found.isNullOrBlank()) {
+                            Log.d(TAG, "Found existing Drive folder '$folderName' with ID: $found")
+                        }
+                        found
+                    } else {
+                        Log.w(TAG, "Failed to query folders: code=${response.code}, message=${response.message}")
+                        null
                     }
-                    found
-                } else {
-                    Log.w(TAG, "Failed to query folders: code=${response.code}, message=${response.message}")
-                    null
                 }
-            }
 
-            if (!existingFolderId.isNullOrBlank()) {
-                folderCache[folderName] = existingFolderId
-                return@withContext existingFolderId
-            }
-
-            // Create new folder only if no existing folder is found
-            val folderMetadata = mapOf(
-                "name" to folderName,
-                "mimeType" to "application/vnd.google-apps.folder"
-            )
-            val requestBody = gson.toJson(folderMetadata)
-                .toRequestBody("application/json; charset=UTF-8".toMediaTypeOrNull())
-
-            val createRequest = Request.Builder()
-                .url("https://www.googleapis.com/drive/v3/files?fields=id,name")
-                .header("Authorization", "Bearer $authToken")
-                .post(requestBody)
-                .build()
-
-            val createdFolderId = client.newCall(createRequest).execute().use { response ->
-                if (!response.isSuccessful) {
-                    val errorMsg = "Drive create folder failed: ${response.code} - ${response.message}"
-                    Log.e(TAG, errorMsg)
-                    throw IllegalStateException(errorMsg)
+                if (!existingFolderId.isNullOrBlank()) {
+                    folderCache[cacheKey] = existingFolderId
+                    return@withContext existingFolderId
                 }
-                val body = response.body?.string() ?: throw IllegalStateException("Empty response from folder creation")
-                val createdFile = gson.fromJson(body, DriveFile::class.java)
-                createdFile?.id ?: throw IllegalStateException("Failed to parse created folder response")
-            }
 
-            Log.i(TAG, "Created single new Drive folder '$folderName' with ID: $createdFolderId")
-            folderCache[folderName] = createdFolderId
-            createdFolderId
-        } catch (e: Exception) {
-            Log.e(TAG, "Error getting or creating folder $folderName: ${e.message}", e)
-            throw e
+                // Create new folder only if no existing folder is found
+                val folderMetadata = mapOf(
+                    "name" to folderName,
+                    "mimeType" to "application/vnd.google-apps.folder"
+                )
+                val requestBody = gson.toJson(folderMetadata)
+                    .toRequestBody("application/json; charset=UTF-8".toMediaTypeOrNull())
+
+                val createRequest = Request.Builder()
+                    .url("https://www.googleapis.com/drive/v3/files?fields=id,name")
+                    .header("Authorization", "Bearer $authToken")
+                    .post(requestBody)
+                    .build()
+
+                val createdFolderId = client.newCall(createRequest).execute().use { response ->
+                    if (!response.isSuccessful) {
+                        val errorMsg = "Drive create folder failed: ${response.code} - ${response.message}"
+                        Log.e(TAG, errorMsg)
+                        throw IllegalStateException(errorMsg)
+                    }
+                    val body = response.body?.string() ?: throw IllegalStateException("Empty response from folder creation")
+                    val createdFile = gson.fromJson(body, DriveFile::class.java)
+                    createdFile?.id ?: throw IllegalStateException("Failed to parse created folder response")
+                }
+
+                Log.i(TAG, "Created single new Drive folder '$folderName' with ID: $createdFolderId")
+                folderCache[cacheKey] = createdFolderId
+                createdFolderId
+            } catch (e: Exception) {
+                Log.e(TAG, "Error getting or creating folder $folderName: ${e.message}", e)
+                throw e
+            }
         }
     }
 
@@ -262,6 +273,10 @@ class GoogleDriveServiceImpl(
                 .build()
 
             client.newCall(request).execute().use { response ->
+                if (response.code == 404) {
+                    Log.d(TAG, "File $fileId already deleted or not found on Drive (404)")
+                    return@use true
+                }
                 if (!response.isSuccessful) {
                     val errorMsg = "Drive delete failed: ${response.code} - ${response.message}"
                     Log.e(TAG, errorMsg)

@@ -229,5 +229,13 @@ class MediaRepositoryImpl(
     override suspend fun deleteMedia(mediaId: String) = withContext(Dispatchers.IO) {
         mediaDao.deleteById(mediaId)
     }
+
+    override suspend fun clearCloudBackup(mediaId: String) = withContext(Dispatchers.IO) {
+        mediaDao.clearCloudBackup(mediaId)
+    }
+
+    override suspend fun clearMultipleCloudBackup(mediaIds: List<String>) = withContext(Dispatchers.IO) {
+        mediaDao.clearMultipleCloudBackup(mediaIds)
+    }
 }
 

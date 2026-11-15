@@ -77,6 +77,21 @@ class FakeMediaRepository : MediaRepository {
     override suspend fun deleteMedia(mediaId: String) {
         mediaStore.removeAll { it.mediaId == mediaId }
     }
+    override suspend fun clearCloudBackup(mediaId: String) {
+        val index = mediaStore.indexOfFirst { it.mediaId == mediaId }
+        if (index != -1) {
+            val item = mediaStore[index]
+            mediaStore[index] = item.copy(
+                backupStatus = BackupStatus.LOCAL_ONLY,
+                verificationStatus = VerificationStatus.UNVERIFIED,
+                driveAccountId = null,
+                driveFileId = null
+            )
+        }
+    }
+    override suspend fun clearMultipleCloudBackup(mediaIds: List<String>) {
+        mediaIds.forEach { clearCloudBackup(it) }
+    }
 }
 
 class FreeUpStorageIntegrityTest {

@@ -71,6 +71,26 @@ interface MediaDao {
         verificationStatus: String = "VERIFIED"
     )
 
+    @Query("""
+        UPDATE media 
+        SET backupStatus = 'LOCAL_ONLY', 
+            verificationStatus = 'UNVERIFIED', 
+            driveAccountId = NULL, 
+            driveFileId = NULL 
+        WHERE mediaId = :mediaId
+    """)
+    suspend fun clearCloudBackup(mediaId: String)
+
+    @Query("""
+        UPDATE media 
+        SET backupStatus = 'LOCAL_ONLY', 
+            verificationStatus = 'UNVERIFIED', 
+            driveAccountId = NULL, 
+            driveFileId = NULL 
+        WHERE mediaId IN (:mediaIds)
+    """)
+    suspend fun clearMultipleCloudBackup(mediaIds: List<String>)
+
     @Query("DELETE FROM media WHERE mediaId = :mediaId")
     suspend fun deleteById(mediaId: String)
 }

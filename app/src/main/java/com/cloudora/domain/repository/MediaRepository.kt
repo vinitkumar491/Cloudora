@@ -16,5 +16,7 @@ interface MediaRepository {
     suspend fun updateMedia(item: MediaItem)
     suspend fun insertMedia(items: List<MediaItem>)
     suspend fun deleteMedia(mediaId: String)
+    suspend fun clearCloudBackup(mediaId: String)
+    suspend fun clearMultipleCloudBackup(mediaIds: List<String>)
 }
 
