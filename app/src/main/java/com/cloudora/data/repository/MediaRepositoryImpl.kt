@@ -27,30 +27,60 @@ class MediaRepositoryImpl(
     private val accountDao: AccountDao
 ) : MediaRepository {
 
+    private fun mapEntityWithRecords(
+        entity: MediaEntity,
+        accountMap: Map<String, String>,
+        recordMap: Map<String, com.cloudora.core.storage.UploadRecord>
+    ): MediaItem {
+        val record = recordMap[entity.fileName]
+        val email = (entity.driveAccountId?.let { id -> accountMap[id] })
+            ?: record?.driveAccountEmail
+            ?: record?.driveAccountId?.let { id -> accountMap[id] }
+
+        val isRecorded = record != null && !record.driveFileId.isNullOrBlank()
+        val status = if (isRecorded) BackupStatus.BACKED_UP else {
+            try { BackupStatus.valueOf(entity.backupStatus) } catch (e: Exception) { BackupStatus.LOCAL_ONLY }
+        }
+        val driveFileId = entity.driveFileId ?: record?.driveFileId
+        val driveAccountId = entity.driveAccountId ?: record?.driveAccountId
+        val checksum = entity.sha256Checksum ?: record?.sha256Checksum
+
+        return entity.toDomain(driveAccountEmail = email).copy(
+            backupStatus = status,
+            driveFileId = driveFileId,
+            driveAccountId = driveAccountId,
+            sha256Checksum = checksum
+        )
+    }
+
     override fun getAllMediaFlow(): Flow<List<MediaItem>> {
         return mediaDao.getAllMediaFlow().map { entities ->
             val accountMap = accountDao.getAllAccounts().associate { it.accountId to it.email }
-            entities.map { it.toDomain(driveAccountEmail = it.driveAccountId?.let { id -> accountMap[id] }) }
+            val recordMap = com.cloudora.core.storage.UploadRecordManager.loadLocalRecords(context).records.associateBy { it.fileName }
+            entities.map { mapEntityWithRecords(it, accountMap, recordMap) }
         }
     }
 
     override suspend fun getAllMedia(): List<MediaItem> = withContext(Dispatchers.IO) {
         val entities = mediaDao.getAllMedia()
         val accountMap = accountDao.getAllAccounts().associate { it.accountId to it.email }
-        entities.map { it.toDomain(driveAccountEmail = it.driveAccountId?.let { id -> accountMap[id] }) }
+        val recordMap = com.cloudora.core.storage.UploadRecordManager.loadLocalRecords(context).records.associateBy { it.fileName }
+        entities.map { mapEntityWithRecords(it, accountMap, recordMap) }
     }
 
     override fun getRecentMediaFlow(limit: Int): Flow<List<MediaItem>> {
         return mediaDao.getRecentMediaFlow(limit).map { entities ->
             val accountMap = accountDao.getAllAccounts().associate { it.accountId to it.email }
-            entities.map { it.toDomain(driveAccountEmail = it.driveAccountId?.let { id -> accountMap[id] }) }
+            val recordMap = com.cloudora.core.storage.UploadRecordManager.loadLocalRecords(context).records.associateBy { it.fileName }
+            entities.map { mapEntityWithRecords(it, accountMap, recordMap) }
         }
     }
 
     override suspend fun getMediaById(mediaId: String): MediaItem? = withContext(Dispatchers.IO) {
         val entity = mediaDao.getMediaById(mediaId) ?: return@withContext null
-        val account = entity.driveAccountId?.let { accountDao.getAccountById(it) }
-        entity.toDomain(driveAccountEmail = account?.email)
+        val accountMap = accountDao.getAllAccounts().associate { it.accountId to it.email }
+        val recordMap = com.cloudora.core.storage.UploadRecordManager.loadLocalRecords(context).records.associateBy { it.fileName }
+        mapEntityWithRecords(entity, accountMap, recordMap)
     }
 
     override suspend fun scanDeviceCameraMedia(): List<MediaItem> = withContext(Dispatchers.IO) {
@@ -79,6 +109,17 @@ class MediaRepositoryImpl(
             } else manifest
         }
         val persistentUploadedMap = persistentManifest.records.associateBy { it.fileName }
+
+        // Reconcile existing records in database with persistent records
+        for (record in persistentManifest.records) {
+            mediaDao.markBackedUpByFileName(
+                fileName = record.fileName,
+                accountId = record.driveAccountId,
+                driveFileId = record.driveFileId,
+                checksum = record.sha256Checksum
+            )
+        }
+
         val buffer = ArrayList<MediaEntity>(500)
 
         // 1. Scan Images (ALL images on device)

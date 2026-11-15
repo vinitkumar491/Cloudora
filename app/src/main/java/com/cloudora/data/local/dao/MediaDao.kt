@@ -65,6 +65,21 @@ interface MediaDao {
     @Query("UPDATE media SET localDeletionStatus = 'DELETED' WHERE mediaId IN (:mediaIds)")
     suspend fun markMultipleLocalDeleted(mediaIds: List<String>)
 
+    @Query("""
+        UPDATE media 
+        SET backupStatus = 'BACKED_UP',
+            driveAccountId = :accountId,
+            driveFileId = :driveFileId,
+            sha256Checksum = COALESCE(sha256Checksum, :checksum)
+        WHERE fileName = :fileName
+    """)
+    suspend fun markBackedUpByFileName(
+        fileName: String,
+        accountId: String,
+        driveFileId: String,
+        checksum: String?
+    )
+
     @Query("UPDATE media SET backupStatus = :backupStatus, verificationStatus = :verificationStatus, driveAccountId = :accountId, driveFileId = :driveFileId WHERE mediaId = :mediaId")
     suspend fun updateBackupSuccess(
         mediaId: String,

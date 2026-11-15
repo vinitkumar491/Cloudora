@@ -1116,42 +1116,37 @@ private fun GooglePhotosGridItem(
             }
         }
 
-        // Bottom status badges: Backed-up checkmark & account tag
-        Row(
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(4.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            if (!item.driveAccountEmail.isNullOrBlank()) {
-                Surface(
-                    shape = RoundedCornerShape(4.dp),
-                    color = Color.Black.copy(alpha = 0.65f),
-                    modifier = Modifier.padding(end = 4.dp)
-                ) {
-                    Text(
-                        text = item.driveAccountEmail.substringBefore("@"),
-                        style = MaterialTheme.typography.labelSmall,
-                        fontSize = 8.sp,
-                        color = Color.White,
-                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
-                    )
-                }
-            }
-
-            if (item.backupStatus == BackupStatus.BACKED_UP) {
-                Box(
-                    modifier = Modifier
-                        .size(18.dp)
-                        .clip(CircleShape)
-                        .background(SuccessGreen),
-                    contentAlignment = Alignment.Center
+        // Bottom status badge: Visible Backed up label & cloud status
+        if (item.backupStatus == BackupStatus.BACKED_UP) {
+            Surface(
+                shape = RoundedCornerShape(6.dp),
+                color = Color(0xCC0F172A), // Dark translucent badge
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(4.dp)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
                     Icon(
-                        imageVector = Icons.Default.CheckCircle,
+                        imageVector = Icons.Default.CloudDone,
                         contentDescription = "Backed up",
-                        tint = Color.White,
+                        tint = SuccessGreen,
                         modifier = Modifier.size(12.dp)
+                    )
+                    Text(
+                        text = if (!item.driveAccountEmail.isNullOrBlank()) {
+                            item.driveAccountEmail.substringBefore("@")
+                        } else {
+                            "Backed up"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        fontSize = 8.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.White,
+                        maxLines = 1
                     )
                 }
             }
@@ -1372,13 +1367,26 @@ private fun MediaDetailsSheet(
                 shape = RoundedCornerShape(8.dp),
                 color = if (item.backupStatus == BackupStatus.BACKED_UP) SuccessGreen.copy(alpha = 0.15f) else WarningAmber.copy(alpha = 0.15f)
             ) {
-                Text(
-                    text = if (item.backupStatus == BackupStatus.BACKED_UP) "Cloud Verified" else "Device Only",
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = if (item.backupStatus == BackupStatus.BACKED_UP) SuccessGreen else WarningAmber,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                )
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        imageVector = if (item.backupStatus == BackupStatus.BACKED_UP) Icons.Default.CloudDone else Icons.Default.CloudOff,
+                        contentDescription = null,
+                        tint = if (item.backupStatus == BackupStatus.BACKED_UP) SuccessGreen else WarningAmber,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Text(
+                        text = if (item.backupStatus == BackupStatus.BACKED_UP) {
+                            if (!item.driveAccountEmail.isNullOrBlank()) "Backed up (${item.driveAccountEmail.substringBefore("@")})" else "Backed up"
+                        } else "Device Only",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = if (item.backupStatus == BackupStatus.BACKED_UP) SuccessGreen else WarningAmber
+                    )
+                }
             }
         }
 
