@@ -166,5 +166,17 @@ interface MediaDao {
 
     @Query("DELETE FROM media WHERE mediaId = :mediaId")
     suspend fun deleteById(mediaId: String)
+
+    @Query("""
+        SELECT * FROM media 
+        WHERE localDeletionStatus = 'EXISTS' 
+        AND localMediaUri IS NOT NULL 
+        AND localMediaUri != ''
+        AND (
+            (createdAt >= :startTimeMs AND createdAt <= :endTimeMs) 
+            OR fileName LIKE '%' || :yearStr || '%'
+        )
+    """)
+    suspend fun getExistingMediaForYear(startTimeMs: Long, endTimeMs: Long, yearStr: String): List<MediaEntity>
 }
 

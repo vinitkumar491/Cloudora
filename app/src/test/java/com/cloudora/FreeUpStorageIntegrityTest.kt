@@ -156,6 +156,9 @@ class FakeMediaRepository : MediaRepository {
     override suspend fun clearMultipleCloudBackup(mediaIds: List<String>) {
         mediaIds.forEach { clearCloudBackup(it) }
     }
+    override suspend fun getBackedUpMediaForYear(year: Int): List<MediaItem> = mediaStore.filter {
+        it.fileName.contains(year.toString())
+    }
 }
 
 class FreeUpStorageIntegrityTest {

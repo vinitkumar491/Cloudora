@@ -23,5 +23,6 @@ interface MediaRepository {
     suspend fun deleteMedia(mediaId: String)
     suspend fun clearCloudBackup(mediaId: String)
     suspend fun clearMultipleCloudBackup(mediaIds: List<String>)
+    suspend fun getBackedUpMediaForYear(year: Int): List<MediaItem>
 }
 

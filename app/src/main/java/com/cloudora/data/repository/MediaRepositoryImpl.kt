@@ -19,6 +19,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
+import java.util.Calendar
 import java.util.UUID
 
 class MediaRepositoryImpl(
@@ -357,6 +358,26 @@ class MediaRepositoryImpl(
 
     override suspend fun clearMultipleCloudBackup(mediaIds: List<String>) = withContext(Dispatchers.IO) {
         mediaDao.clearMultipleCloudBackup(mediaIds)
+    }
+
+    override suspend fun getBackedUpMediaForYear(year: Int): List<MediaItem> = withContext(Dispatchers.IO) {
+        val cal = Calendar.getInstance()
+        cal.set(year, Calendar.JANUARY, 1, 0, 0, 0)
+        cal.set(Calendar.MILLISECOND, 0)
+        val startTime = cal.timeInMillis
+
+        cal.set(year, Calendar.DECEMBER, 31, 23, 59, 59)
+        cal.set(Calendar.MILLISECOND, 999)
+        val endTime = cal.timeInMillis
+
+        val entities = mediaDao.getExistingMediaForYear(startTime, endTime, year.toString())
+        val jsonRecords = com.cloudora.core.storage.UploadRecordManager.getCachedRecordMap(context)
+
+        // Filter only those verified in cloudora_backup_records.json or marked BACKED_UP
+        entities.filter { entity ->
+            jsonRecords.containsKey(entity.fileName) ||
+            (entity.backupStatus == BackupStatus.BACKED_UP.name && !entity.driveFileId.isNullOrBlank())
+        }.map { it.toDomain() }
     }
 }
 
