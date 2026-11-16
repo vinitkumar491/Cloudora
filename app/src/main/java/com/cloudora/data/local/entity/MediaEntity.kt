@@ -1,13 +1,23 @@
 package com.cloudora.data.local.entity
 
 import androidx.room.Entity
+import androidx.room.Index
 import androidx.room.PrimaryKey
 import com.cloudora.domain.model.BackupStatus
 import com.cloudora.domain.model.LocalStatus
 import com.cloudora.domain.model.MediaItem
 import com.cloudora.domain.model.VerificationStatus
 
-@Entity(tableName = "media")
+@Entity(
+    tableName = "media",
+    indices = [
+        Index("fileName"),
+        Index("createdAt"),
+        Index("backupStatus"),
+        Index("verificationStatus"),
+        Index("localDeletionStatus")
+    ]
+)
 data class MediaEntity(
     @PrimaryKey
     val mediaId: String,

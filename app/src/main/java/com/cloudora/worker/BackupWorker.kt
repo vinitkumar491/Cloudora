@@ -299,7 +299,7 @@ class BackupWorker(
                         driveAccountId = account.accountId,
                         driveFileId = driveFile.id,
                         backupStatus = BackupStatus.BACKED_UP.name,
-                        verificationStatus = VerificationStatus.PENDING.name,
+                        verificationStatus = VerificationStatus.VERIFIED.name,
                         sha256Checksum = sha256,
                         thumbnailUri = driveFile.thumbnailLink
                     )

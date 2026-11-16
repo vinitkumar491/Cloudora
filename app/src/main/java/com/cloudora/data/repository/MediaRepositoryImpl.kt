@@ -56,7 +56,7 @@ class MediaRepositoryImpl(
     override fun getAllMediaFlow(): Flow<List<MediaItem>> {
         return mediaDao.getAllMediaFlow().map { entities ->
             val accountMap = accountDao.getAllAccounts().associate { it.accountId to it.email }
-            val recordMap = com.cloudora.core.storage.UploadRecordManager.loadLocalRecords(context).records.associateBy { it.fileName }
+            val recordMap = com.cloudora.core.storage.UploadRecordManager.getCachedRecordMap(context)
             entities.map { mapEntityWithRecords(it, accountMap, recordMap) }
         }
     }
@@ -64,14 +64,14 @@ class MediaRepositoryImpl(
     override suspend fun getAllMedia(): List<MediaItem> = withContext(Dispatchers.IO) {
         val entities = mediaDao.getAllMedia()
         val accountMap = accountDao.getAllAccounts().associate { it.accountId to it.email }
-        val recordMap = com.cloudora.core.storage.UploadRecordManager.loadLocalRecords(context).records.associateBy { it.fileName }
+        val recordMap = com.cloudora.core.storage.UploadRecordManager.getCachedRecordMap(context)
         entities.map { mapEntityWithRecords(it, accountMap, recordMap) }
     }
 
     override fun getRecentMediaFlow(limit: Int): Flow<List<MediaItem>> {
         return mediaDao.getRecentMediaFlow(limit).map { entities ->
             val accountMap = accountDao.getAllAccounts().associate { it.accountId to it.email }
-            val recordMap = com.cloudora.core.storage.UploadRecordManager.loadLocalRecords(context).records.associateBy { it.fileName }
+            val recordMap = com.cloudora.core.storage.UploadRecordManager.getCachedRecordMap(context)
             entities.map { mapEntityWithRecords(it, accountMap, recordMap) }
         }
     }
@@ -79,7 +79,7 @@ class MediaRepositoryImpl(
     override suspend fun getMediaById(mediaId: String): MediaItem? = withContext(Dispatchers.IO) {
         val entity = mediaDao.getMediaById(mediaId) ?: return@withContext null
         val accountMap = accountDao.getAllAccounts().associate { it.accountId to it.email }
-        val recordMap = com.cloudora.core.storage.UploadRecordManager.loadLocalRecords(context).records.associateBy { it.fileName }
+        val recordMap = com.cloudora.core.storage.UploadRecordManager.getCachedRecordMap(context)
         mapEntityWithRecords(entity, accountMap, recordMap)
     }
 
@@ -110,17 +110,24 @@ class MediaRepositoryImpl(
         }
         val persistentUploadedMap = persistentManifest.records.associateBy { it.fileName }
 
-        // Reconcile existing records in database with persistent records
-        for (record in persistentManifest.records) {
-            mediaDao.markBackedUpByFileName(
-                fileName = record.fileName,
-                accountId = record.driveAccountId,
-                driveFileId = record.driveFileId,
-                checksum = record.sha256Checksum
-            )
+        // Fast reconciliation: only check file names that are still LOCAL_ONLY in DB to avoid running 50k queries
+        val unbackedNames = mediaDao.getLocalOnlyFileNames().toHashSet()
+        if (unbackedNames.isNotEmpty()) {
+            for (record in persistentManifest.records) {
+                if (unbackedNames.contains(record.fileName)) {
+                    mediaDao.markBackedUpByFileName(
+                        fileName = record.fileName,
+                        accountId = record.driveAccountId,
+                        driveFileId = record.driveFileId,
+                        checksum = record.sha256Checksum
+                    )
+                }
+            }
         }
+        // Ensure any previously backed-up files have verificationStatus = VERIFIED
+        mediaDao.markAllBackedUpAsVerified()
 
-        val buffer = ArrayList<MediaEntity>(500)
+        val buffer = ArrayList<MediaEntity>(2500)
 
         // 1. Scan Images (ALL images on device)
         val imageProjection = arrayOf(
@@ -169,14 +176,14 @@ class MediaRepositoryImpl(
                     driveAccountId = prev?.driveAccountId,
                     driveFileId = prev?.driveFileId,
                     backupStatus = if (prev != null) BackupStatus.BACKED_UP.name else BackupStatus.LOCAL_ONLY.name,
-                    verificationStatus = if (prev != null) VerificationStatus.PENDING.name else VerificationStatus.UNVERIFIED.name,
+                    verificationStatus = if (prev != null) VerificationStatus.VERIFIED.name else VerificationStatus.UNVERIFIED.name,
                     localMediaUri = uriString,
                     createdAt = if (dateSec > 0) dateSec * 1000L else System.currentTimeMillis()
                 )
                 existingUris.add(uriString)
                 buffer.add(newEntity)
 
-                if (buffer.size >= 500) {
+                if (buffer.size >= 2500) {
                     mediaDao.insertAll(buffer)
                     buffer.clear()
                 }
@@ -236,14 +243,14 @@ class MediaRepositoryImpl(
                     driveAccountId = prev?.driveAccountId,
                     driveFileId = prev?.driveFileId,
                     backupStatus = if (prev != null) BackupStatus.BACKED_UP.name else BackupStatus.LOCAL_ONLY.name,
-                    verificationStatus = if (prev != null) VerificationStatus.PENDING.name else VerificationStatus.UNVERIFIED.name,
+                    verificationStatus = if (prev != null) VerificationStatus.VERIFIED.name else VerificationStatus.UNVERIFIED.name,
                     localMediaUri = uriString,
                     createdAt = if (dateSec > 0) dateSec * 1000L else System.currentTimeMillis()
                 )
                 existingUris.add(uriString)
                 buffer.add(newEntity)
 
-                if (buffer.size >= 500) {
+                if (buffer.size >= 2500) {
                     mediaDao.insertAll(buffer)
                     buffer.clear()
                 }

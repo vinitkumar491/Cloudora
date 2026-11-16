@@ -36,6 +36,15 @@ object UploadRecordManager {
     private const val RECORD_FILE_NAME = "cloudora_backup_records.json"
     private val gson = Gson()
 
+    @Volatile
+    private var cachedManifest: UploadRecordManifest? = null
+    @Volatile
+    private var cachedManifestTimestamp: Long = -1L
+    @Volatile
+    private var cachedManifestLength: Long = -1L
+    @Volatile
+    private var cachedRecordMap: Map<String, UploadRecord> = emptyMap()
+
     /**
      * Resolves the persistent local records file on public external storage (Documents/Cloudora).
      * On Android, files stored in public Documents are NOT deleted when the app is uninstalled.
@@ -51,21 +60,49 @@ object UploadRecordManager {
 
     /**
      * Reads existing records from the persistent public storage file using a buffered stream.
+     * Caches the parsed manifest in-memory to avoid repeated disk reads and JSON parsing when
+     * handling 50k+ records.
      */
+    @Synchronized
     fun loadLocalRecords(context: Context): UploadRecordManifest {
         return try {
             val file = getPublicRecordsFile(context)
             if (file.exists() && file.length() > 0) {
-                file.bufferedReader(Charsets.UTF_8).use { reader ->
+                val lastMod = file.lastModified()
+                val len = file.length()
+                if (cachedManifest != null && lastMod == cachedManifestTimestamp && len == cachedManifestLength) {
+                    return cachedManifest!!
+                }
+                val manifest = file.bufferedReader(Charsets.UTF_8).use { reader ->
                     gson.fromJson(reader, UploadRecordManifest::class.java) ?: UploadRecordManifest()
                 }
+                cachedManifest = manifest
+                cachedManifestTimestamp = lastMod
+                cachedManifestLength = len
+                cachedRecordMap = manifest.records.associateBy { it.fileName }
+                manifest
             } else {
-                UploadRecordManifest()
+                cachedManifest = UploadRecordManifest()
+                cachedManifestTimestamp = -1L
+                cachedManifestLength = -1L
+                cachedRecordMap = emptyMap()
+                cachedManifest!!
             }
         } catch (e: Exception) {
             Log.w(TAG, "Could not load public records file: ${e.message}")
-            UploadRecordManifest()
+            cachedManifest ?: UploadRecordManifest()
         }
+    }
+
+    /**
+     * Fast in-memory lookup map of records by fileName.
+     */
+    @Synchronized
+    fun getCachedRecordMap(context: Context): Map<String, UploadRecord> {
+        if (cachedManifest == null) {
+            loadLocalRecords(context)
+        }
+        return cachedRecordMap
     }
 
     /**
@@ -106,6 +143,12 @@ object UploadRecordManager {
             val file = getPublicRecordsFile(context)
             file.bufferedWriter(Charsets.UTF_8).use { writer ->
                 gson.toJson(updatedManifest, writer)
+            }
+            synchronized(UploadRecordManager) {
+                cachedManifest = updatedManifest
+                cachedManifestTimestamp = file.lastModified()
+                cachedManifestLength = file.length()
+                cachedRecordMap = updatedManifest.records.associateBy { it.fileName }
             }
             Log.i(TAG, "Saved ${allRecords.size} records to persistent public storage: ${file.absolutePath}")
         } catch (e: Exception) {

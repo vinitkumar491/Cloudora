@@ -105,6 +105,18 @@ class GalleryViewModel(
     private val _statusMessage = MutableStateFlow<String?>(null)
     val statusMessage = _statusMessage.asStateFlow()
 
+    // Memoization cache to avoid recalculating 50,000 items on selection or upload progress updates
+    private var lastMediaList: List<MediaItem>? = null
+    private var lastFilter: GalleryFilter? = null
+    private var lastSort: GallerySortOrder? = null
+    private var lastZoom: GalleryZoomLevel? = null
+    private var lastAccountFilter: String? = null
+    private var lastQuery: String? = null
+    private var cachedGroups: List<GalleryGroup> = emptyList()
+    private var cachedFilteredCount: Int = 0
+    private var cachedTotalBytes: Long = 0L
+    private var cachedAccounts: List<String> = emptyList()
+
     val uiState: StateFlow<GalleryUiState> = combine(
         container.mediaRepository.getAllMediaFlow(),
         container.accountRepository.getAccountsFlow(),
@@ -138,89 +150,109 @@ class GalleryViewModel(
             val batchAction = params[12] as Boolean
             val message = params[13] as String?
 
-            // Extract list of accounts present in media
-            val accounts = (accountsList.map { it.email } + mediaList.mapNotNull { it.driveAccountEmail?.trim() })
-                .filter { it.isNotBlank() }
-                .distinct()
-                .sorted()
-
             val primaryAcc = accountsList.firstOrNull { it.isPrimary } ?: accountsList.firstOrNull()
 
-            // 1. Filtering
-            val filtered = mediaList.filter { item ->
-                val matchesFilter = when (filter) {
-                    GalleryFilter.ALL -> true
-                    GalleryFilter.PHOTOS -> item.mediaType == MediaType.IMAGE
-                    GalleryFilter.VIDEOS -> item.mediaType == MediaType.VIDEO
-                    GalleryFilter.BACKED_UP -> item.backupStatus == BackupStatus.BACKED_UP
-                    GalleryFilter.LOCAL_ONLY -> item.backupStatus == BackupStatus.LOCAL_ONLY
+            val needsRecalculation = mediaList !== lastMediaList ||
+                filter != lastFilter ||
+                sort != lastSort ||
+                zoom != lastZoom ||
+                accountFilter != lastAccountFilter ||
+                query != lastQuery
+
+            if (needsRecalculation) {
+                // Extract list of accounts present in media
+                val accounts = (accountsList.map { it.email } + mediaList.mapNotNull { it.driveAccountEmail?.trim() })
+                    .filter { it.isNotBlank() }
+                    .distinct()
+                    .sorted()
+
+                // 1. Filtering
+                val filtered = mediaList.filter { item ->
+                    val matchesFilter = when (filter) {
+                        GalleryFilter.ALL -> true
+                        GalleryFilter.PHOTOS -> item.mediaType == MediaType.IMAGE
+                        GalleryFilter.VIDEOS -> item.mediaType == MediaType.VIDEO
+                        GalleryFilter.BACKED_UP -> item.backupStatus == BackupStatus.BACKED_UP
+                        GalleryFilter.LOCAL_ONLY -> item.backupStatus == BackupStatus.LOCAL_ONLY
+                    }
+
+                    val matchesAccount = if (accountFilter.isNullOrBlank()) {
+                        true
+                    } else {
+                        item.driveAccountEmail.equals(accountFilter, ignoreCase = true)
+                    }
+
+                    val matchesQuery = if (query.isBlank()) {
+                        true
+                    } else {
+                        item.fileName.contains(query, ignoreCase = true) ||
+                            (item.driveAccountEmail?.contains(query, ignoreCase = true) == true)
+                    }
+
+                    matchesFilter && matchesAccount && matchesQuery
                 }
 
-                val matchesAccount = if (accountFilter.isNullOrBlank()) {
-                    true
-                } else {
-                    item.driveAccountEmail.equals(accountFilter, ignoreCase = true)
+                // 2. Sorting
+                val sorted = when (sort) {
+                    GallerySortOrder.NEWEST_FIRST -> filtered
+                    GallerySortOrder.OLDEST_FIRST -> filtered.sortedBy { it.createdAt }
+                    GallerySortOrder.LARGEST_FIRST -> filtered.sortedByDescending { it.fileSize }
+                    GallerySortOrder.SMALLEST_FIRST -> filtered.sortedBy { it.fileSize }
+                    GallerySortOrder.NAME_A_TO_Z -> filtered.sortedBy { it.fileName.lowercase() }
                 }
 
-                val matchesQuery = if (query.isBlank()) {
-                    true
-                } else {
-                    item.fileName.contains(query, ignoreCase = true) ||
-                        (item.driveAccountEmail?.contains(query, ignoreCase = true) == true)
+                // 3. Timeline Grouping based on Zoom View
+                val groups = when (zoom) {
+                    GalleryZoomLevel.YEARS -> {
+                        sorted.groupBy { DateTimeUtils.formatYear(it.createdAt) }
+                            .map { (year, items) ->
+                                GalleryGroup(title = year, subtitle = "${items.size} photos", items = items)
+                            }
+                    }
+                    GalleryZoomLevel.MONTHS -> {
+                        sorted.groupBy { DateTimeUtils.formatMonthYear(it.createdAt) }
+                            .map { (monthYear, items) ->
+                                GalleryGroup(title = monthYear, subtitle = "${items.size} items", items = items)
+                            }
+                    }
+                    GalleryZoomLevel.DAYS, GalleryZoomLevel.ALL_PHOTOS -> {
+                        sorted.groupBy { DateTimeUtils.formatDayTitle(it.createdAt) }
+                            .map { (dayTitle, items) ->
+                                val sample = items.firstOrNull()?.createdAt ?: System.currentTimeMillis()
+                                GalleryGroup(
+                                    title = dayTitle,
+                                    subtitle = DateTimeUtils.formatDaySubtext(sample),
+                                    location = items.firstOrNull()?.driveAccountEmail?.substringBefore("@") ?: "Device",
+                                    items = items
+                                )
+                            }
+                    }
                 }
 
-                matchesFilter && matchesAccount && matchesQuery
+                val totalBytes = filtered.sumOf { it.fileSize }
+
+                lastMediaList = mediaList
+                lastFilter = filter
+                lastSort = sort
+                lastZoom = zoom
+                lastAccountFilter = accountFilter
+                lastQuery = query
+                cachedGroups = groups
+                cachedFilteredCount = filtered.size
+                cachedTotalBytes = totalBytes
+                cachedAccounts = accounts
             }
-
-            // 2. Sorting
-            val sorted = when (sort) {
-                GallerySortOrder.NEWEST_FIRST -> filtered
-                GallerySortOrder.OLDEST_FIRST -> filtered.sortedBy { it.createdAt }
-                GallerySortOrder.LARGEST_FIRST -> filtered.sortedByDescending { it.fileSize }
-                GallerySortOrder.SMALLEST_FIRST -> filtered.sortedBy { it.fileSize }
-                GallerySortOrder.NAME_A_TO_Z -> filtered.sortedBy { it.fileName.lowercase() }
-            }
-
-            // 3. Timeline Grouping based on Zoom View
-            val groups = when (zoom) {
-                GalleryZoomLevel.YEARS -> {
-                    sorted.groupBy { DateTimeUtils.formatYear(it.createdAt) }
-                        .map { (year, items) ->
-                            GalleryGroup(title = year, subtitle = "${items.size} photos", items = items)
-                        }
-                }
-                GalleryZoomLevel.MONTHS -> {
-                    sorted.groupBy { DateTimeUtils.formatMonthYear(it.createdAt) }
-                        .map { (monthYear, items) ->
-                            GalleryGroup(title = monthYear, subtitle = "${items.size} items", items = items)
-                        }
-                }
-                GalleryZoomLevel.DAYS, GalleryZoomLevel.ALL_PHOTOS -> {
-                    sorted.groupBy { DateTimeUtils.formatDayTitle(it.createdAt) }
-                        .map { (dayTitle, items) ->
-                            val sample = items.firstOrNull()?.createdAt ?: System.currentTimeMillis()
-                            GalleryGroup(
-                                title = dayTitle,
-                                subtitle = DateTimeUtils.formatDaySubtext(sample),
-                                location = items.firstOrNull()?.driveAccountEmail?.substringBefore("@") ?: "Device",
-                                items = items
-                            )
-                        }
-                }
-            }
-
-            val totalBytes = filtered.sumOf { it.fileSize }
 
             GalleryUiState(
                 allMedia = mediaList,
-                filteredGroups = groups,
-                filteredCount = filtered.size,
-                totalSizeBytes = totalBytes,
+                filteredGroups = cachedGroups,
+                filteredCount = cachedFilteredCount,
+                totalSizeBytes = cachedTotalBytes,
                 selectedFilter = filter,
                 sortOrder = sort,
                 zoomLevel = zoom,
                 selectedAccountEmail = accountFilter,
-                availableAccounts = accounts,
+                availableAccounts = cachedAccounts,
                 primaryAccount = primaryAcc,
                 searchQuery = query,
                 selectedMediaItem = selectedItem,

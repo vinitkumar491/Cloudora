@@ -55,13 +55,23 @@ val MIGRATION_1_2 = object : Migration(1, 2) {
     }
 }
 
+val MIGRATION_2_3 = object : Migration(2, 3) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_media_fileName` ON `media` (`fileName`)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_media_createdAt` ON `media` (`createdAt`)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_media_backupStatus` ON `media` (`backupStatus`)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_media_verificationStatus` ON `media` (`verificationStatus`)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_media_localDeletionStatus` ON `media` (`localDeletionStatus`)")
+    }
+}
+
 @Database(
     entities = [
         AccountEntity::class,
         MediaEntity::class,
         UploadEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class CloudoraDatabase : RoomDatabase() {
@@ -81,7 +91,7 @@ abstract class CloudoraDatabase : RoomDatabase() {
                     CloudoraDatabase::class.java,
                     "cloudora_unified.db"
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .fallbackToDestructiveMigration()
                     .build()
                 INSTANCE = instance

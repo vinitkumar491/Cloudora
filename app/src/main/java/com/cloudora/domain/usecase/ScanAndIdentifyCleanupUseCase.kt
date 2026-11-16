@@ -29,25 +29,21 @@ class ScanAndIdentifyCleanupUseCase(
         private const val TAG = "ScanCleanupUseCase"
         private const val BATCH_SIZE = 50
         private const val CONCURRENCY = 8
+        private const val MAX_VERIFY_PER_RUN = 500
     }
 
     suspend operator fun invoke(
         onProgress: (verifiedSoFar: Int, totalUnverified: Int) -> Unit = { _, _ -> }
     ): CleanupEligibility = withContext(Dispatchers.IO) {
-        // Step 1: Lightweight camera scan to detect newly taken or deleted items
-        try {
-            mediaRepository.scanDeviceCameraMedia()
-        } catch (e: Exception) {
-            Log.w(TAG, "Device scan failed: ${e.message}")
-        }
-
         val totalToVerify = mediaRepository.getUnverifiedBackedUpCount()
         var checkedCount = 0
         val semaphore = Semaphore(CONCURRENCY)
 
-        // Step 2: Stream and verify unverified items in batches without loading whole media table
-        while (true) {
-            val batch = mediaRepository.getUnverifiedBackedUpBatch(BATCH_SIZE)
+        // Stream and verify unverified items in batches up to MAX_VERIFY_PER_RUN
+        // to prevent API rate limiting and avoid keeping the screen waiting for hours on 50k+ files
+        while (checkedCount < MAX_VERIFY_PER_RUN) {
+            val batchLimit = minOf(BATCH_SIZE, MAX_VERIFY_PER_RUN - checkedCount)
+            val batch = mediaRepository.getUnverifiedBackedUpBatch(batchLimit)
             if (batch.isEmpty()) break
 
             coroutineScope {
@@ -80,7 +76,7 @@ class ScanAndIdentifyCleanupUseCase(
             }
         }
 
-        // Step 3: Return verified items directly from DB
+        // Return verified items directly from DB
         mediaRepository.getEligibleForCleanup()
     }
 }
