@@ -90,6 +90,29 @@ interface MediaDao {
     )
 
     @Query("""
+        SELECT * FROM media 
+        WHERE localDeletionStatus = 'EXISTS' 
+        AND backupStatus = 'BACKED_UP' 
+        AND verificationStatus IN ('PENDING', 'UNVERIFIED')
+        AND driveFileId IS NOT NULL
+        ORDER BY createdAt ASC
+        LIMIT :limit
+    """)
+    suspend fun getUnverifiedBackedUpBatch(limit: Int = 100): List<MediaEntity>
+
+    @Query("""
+        SELECT COUNT(*) FROM media 
+        WHERE localDeletionStatus = 'EXISTS' 
+        AND backupStatus = 'BACKED_UP' 
+        AND verificationStatus IN ('PENDING', 'UNVERIFIED')
+        AND driveFileId IS NOT NULL
+    """)
+    suspend fun getUnverifiedBackedUpCount(): Int
+
+    @Query("UPDATE media SET verificationStatus = :status, sha256Checksum = COALESCE(:checksum, sha256Checksum) WHERE mediaId = :mediaId")
+    suspend fun updateVerificationResult(mediaId: String, status: String, checksum: String? = null)
+
+    @Query("""
         UPDATE media 
         SET backupStatus = 'LOCAL_ONLY', 
             verificationStatus = 'UNVERIFIED', 

@@ -8,6 +8,9 @@ import com.cloudora.data.remote.GoogleDriveService
 import com.cloudora.domain.model.MediaItem
 import com.cloudora.domain.model.VerificationStatus
 import com.cloudora.domain.repository.AccountRepository
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.util.concurrent.ConcurrentHashMap
 
 sealed class IntegrityResult {
     data class Success(val verifiedMedia: MediaItem) : IntegrityResult()
@@ -20,41 +23,46 @@ class VerifyBackupIntegrityUseCase(
     private val tokenStorage: TokenStorage,
     private val context: Context? = null
 ) {
-    suspend operator fun invoke(mediaItem: MediaItem): IntegrityResult {
+    private val tokenCache = ConcurrentHashMap<String, String>()
+
+    suspend operator fun invoke(mediaItem: MediaItem): IntegrityResult = withContext(Dispatchers.IO) {
         val driveFileId = mediaItem.driveFileId
         if (driveFileId.isNullOrBlank()) {
-            return IntegrityResult.Failed("Drive file ID is missing")
+            return@withContext IntegrityResult.Failed("Drive file ID is missing")
         }
 
         val accountId = mediaItem.driveAccountId
         if (accountId.isNullOrBlank()) {
-            return IntegrityResult.Failed("Backup record has no associated Google account")
+            return@withContext IntegrityResult.Failed("Backup record has no associated Google account")
         }
 
-        val account = accountRepository.getAccountById(accountId)
-        if (account == null) {
-            return IntegrityResult.Failed("Associated account not found in connected accounts")
-        }
-
-        val authToken = tokenStorage.getAccountToken(accountId)
-        if (authToken.isNullOrBlank()) {
-            return IntegrityResult.Failed("No valid authorization token found for account ${account.email}")
+        val authToken = tokenCache[accountId] ?: run {
+            val account = accountRepository.getAccountById(accountId)
+                ?: return@withContext IntegrityResult.Failed("Associated account not found in connected accounts")
+            val token = tokenStorage.getAccountToken(accountId)
+            if (token.isNullOrBlank()) {
+                return@withContext IntegrityResult.Failed("No valid authorization token found for account ${account.email}")
+            }
+            tokenCache[accountId] = token
+            token
         }
 
         // Step 1: Query Google Drive API to confirm file exists and is accessible
         val remoteMetadata = try {
             driveService.getFileMetadata(authToken, driveFileId)
         } catch (e: Exception) {
+            tokenCache.remove(accountId)
             null
-        } ?: return IntegrityResult.Failed("Drive file is not accessible or was deleted on cloud")
+        } ?: return@withContext IntegrityResult.Failed("Drive file is not accessible or was deleted on cloud")
 
         // Step 2: Strict size check: local file size must match remote file size
         if (mediaItem.fileSize <= 0L || remoteMetadata.sizeBytes <= 0L || remoteMetadata.sizeBytes != mediaItem.fileSize) {
-            return IntegrityResult.Failed("File size mismatch: local ${mediaItem.fileSize} vs remote ${remoteMetadata.sizeBytes}")
+            return@withContext IntegrityResult.Failed("File size mismatch: local ${mediaItem.fileSize} vs remote ${remoteMetadata.sizeBytes}")
         }
 
         // Step 3: Checksum verification
         // Never mark VERIFIED if checksum is unknown or missing.
+        // If local checksum is not cached, compute it strictly on Dispatchers.IO
         val remoteSha256 = remoteMetadata.sha256Checksum?.ifBlank { null }
         val localSha256 = mediaItem.sha256Checksum?.ifBlank { null }
             ?: if (!mediaItem.localMediaUri.isNullOrBlank() && context != null) {
@@ -65,7 +73,7 @@ class VerifyBackupIntegrityUseCase(
 
         if (!remoteSha256.isNullOrBlank() && !localSha256.isNullOrBlank()) {
             if (!ChecksumUtil.verifyChecksum(localSha256, remoteSha256)) {
-                return IntegrityResult.Failed("Checksum verification failed: SHA-256 mismatch")
+                return@withContext IntegrityResult.Failed("Checksum verification failed: SHA-256 mismatch")
             }
             isChecksumVerified = true
         } else {
@@ -75,7 +83,7 @@ class VerifyBackupIntegrityUseCase(
                 val localMd5 = ChecksumUtil.calculateMd5(context, Uri.parse(mediaItem.localMediaUri))
                 if (!localMd5.isNullOrBlank()) {
                     if (!ChecksumUtil.verifyChecksum(localMd5, remoteMd5)) {
-                        return IntegrityResult.Failed("Checksum verification failed: MD5 mismatch")
+                        return@withContext IntegrityResult.Failed("Checksum verification failed: MD5 mismatch")
                     }
                     isChecksumVerified = true
                 }
@@ -84,13 +92,13 @@ class VerifyBackupIntegrityUseCase(
 
         // If neither SHA-256 nor MD5 could be proven identical, treat as unknown => NOT eligible
         if (!isChecksumVerified) {
-            return IntegrityResult.Failed("Checksum unknown or unavailable: cannot prove backup identity")
+            return@withContext IntegrityResult.Failed("Checksum unknown or unavailable: cannot prove backup identity")
         }
 
         val verifiedMedia = mediaItem.copy(
             verificationStatus = VerificationStatus.VERIFIED,
             sha256Checksum = localSha256 ?: mediaItem.sha256Checksum
         )
-        return IntegrityResult.Success(verifiedMedia)
+        return@withContext IntegrityResult.Success(verifiedMedia)
     }
 }

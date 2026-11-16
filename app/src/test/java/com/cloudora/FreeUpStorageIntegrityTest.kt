@@ -8,6 +8,7 @@ import com.cloudora.domain.model.BackupStatus
 import com.cloudora.domain.model.CleanupEligibility
 import com.cloudora.domain.model.GoogleAccount
 import com.cloudora.domain.model.MediaItem
+import com.cloudora.domain.model.MediaType
 import com.cloudora.domain.model.VerificationStatus
 import com.cloudora.domain.repository.AccountRepository
 import com.cloudora.domain.repository.MediaRepository
@@ -75,8 +76,58 @@ class FakeMediaRepository : MediaRepository {
     override suspend fun getUnbackedMediaBatch(limit: Int): List<MediaItem> = mediaStore.filter { it.backupStatus == BackupStatus.LOCAL_ONLY || it.backupStatus == BackupStatus.FAILED }.sortedBy { it.createdAt }.take(limit)
     override suspend fun getUnbackedMediaCount(): Int = mediaStore.count { it.backupStatus == BackupStatus.LOCAL_ONLY || it.backupStatus == BackupStatus.FAILED }
     override suspend fun scanDeviceCameraMedia(): List<MediaItem> = mediaStore
-    override fun getEligibleForCleanupFlow(): Flow<CleanupEligibility> = flowOf(CleanupEligibility())
-    override suspend fun getEligibleForCleanup(): CleanupEligibility = CleanupEligibility()
+    override fun getEligibleForCleanupFlow(): Flow<CleanupEligibility> {
+        val verified = mediaStore.filter { it.isEligibleForFreeUp }
+        return flowOf(
+            CleanupEligibility(
+                eligibleFilesCount = verified.size,
+                eligiblePhotosCount = verified.count { it.mediaType == MediaType.IMAGE },
+                eligibleVideosCount = verified.count { it.mediaType == MediaType.VIDEO },
+                totalBytesToFree = verified.sumOf { it.fileSize },
+                verifiedItems = verified
+            )
+        )
+    }
+
+    override suspend fun getEligibleForCleanup(): CleanupEligibility {
+        val verified = mediaStore.filter { it.isEligibleForFreeUp }
+        return CleanupEligibility(
+            eligibleFilesCount = verified.size,
+            eligiblePhotosCount = verified.count { it.mediaType == MediaType.IMAGE },
+            eligibleVideosCount = verified.count { it.mediaType == MediaType.VIDEO },
+            totalBytesToFree = verified.sumOf { it.fileSize },
+            verifiedItems = verified
+        )
+    }
+
+    override suspend fun getUnverifiedBackedUpBatch(limit: Int): List<MediaItem> = mediaStore.filter {
+        it.localStatus == com.cloudora.domain.model.LocalStatus.EXISTS &&
+                it.backupStatus == BackupStatus.BACKED_UP &&
+                it.verificationStatus != VerificationStatus.VERIFIED &&
+                !it.driveFileId.isNullOrBlank()
+    }.sortedBy { it.createdAt }.take(limit)
+
+    override suspend fun getUnverifiedBackedUpCount(): Int = mediaStore.count {
+        it.localStatus == com.cloudora.domain.model.LocalStatus.EXISTS &&
+                it.backupStatus == BackupStatus.BACKED_UP &&
+                it.verificationStatus != VerificationStatus.VERIFIED &&
+                !it.driveFileId.isNullOrBlank()
+    }
+
+    override suspend fun updateVerificationResult(
+        mediaId: String,
+        status: VerificationStatus,
+        checksum: String?
+    ) {
+        val index = mediaStore.indexOfFirst { it.mediaId == mediaId }
+        if (index != -1) {
+            val item = mediaStore[index]
+            mediaStore[index] = item.copy(
+                verificationStatus = status,
+                sha256Checksum = checksum ?: item.sha256Checksum
+            )
+        }
+    }
     override suspend fun markLocalDeleted(mediaIds: List<String>) {
         markedDeletedIds.addAll(mediaIds)
     }

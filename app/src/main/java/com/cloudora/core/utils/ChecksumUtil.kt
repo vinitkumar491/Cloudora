@@ -3,14 +3,16 @@ package com.cloudora.core.utils
 import android.content.Context
 import android.net.Uri
 import android.util.Log
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.InputStream
 import java.security.MessageDigest
 
 object ChecksumUtil {
     private const val TAG = "ChecksumUtil"
 
-    fun calculateSha256(context: Context, uri: Uri): String? {
-        return try {
+    suspend fun calculateSha256(context: Context, uri: Uri): String? = withContext(Dispatchers.IO) {
+        try {
             context.contentResolver.openInputStream(uri)?.use { inputStream ->
                 calculateSha256(inputStream)
             }
@@ -24,8 +26,8 @@ object ChecksumUtil {
         return calculateHash(inputStream, "SHA-256")
     }
 
-    fun calculateMd5(context: Context, uri: Uri): String? {
-        return try {
+    suspend fun calculateMd5(context: Context, uri: Uri): String? = withContext(Dispatchers.IO) {
+        try {
             context.contentResolver.openInputStream(uri)?.use { inputStream ->
                 calculateMd5(inputStream)
             }

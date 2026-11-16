@@ -123,7 +123,10 @@ fun FreeUpStorageScreen(
                 .background(MaterialTheme.colorScheme.background)
         ) {
             when (uiState.currentStep) {
-                CleanupStep.SCANNING -> ScanningView()
+                CleanupStep.SCANNING -> ScanningView(
+                    verifyingCount = uiState.verifyingCount,
+                    totalToVerify = uiState.totalToVerify
+                )
                 CleanupStep.READY_TO_FREE, CleanupStep.CONFIRMATION_DIALOG -> ReadyToFreeView(
                     uiState = uiState,
                     onSelectMode = { viewModel.setCleanupMode(it) },
@@ -149,7 +152,7 @@ fun FreeUpStorageScreen(
 }
 
 @Composable
-private fun ScanningView() {
+private fun ScanningView(verifyingCount: Int = 0, totalToVerify: Int = 0) {
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -171,7 +174,11 @@ private fun ScanningView() {
         )
         Spacer(modifier = Modifier.height(10.dp))
         Text(
-            text = "Matching local media against Google Drive records and verifying SHA-256 checksums.",
+            text = if (verifyingCount > 0) {
+                if (totalToVerify > 0) "Verified $verifyingCount of $totalToVerify files with Google Drive..." else "Verified $verifyingCount files with Google Drive..."
+            } else {
+                "Matching local media against Google Drive records and verifying SHA-256 checksums."
+            },
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center
@@ -225,6 +232,40 @@ private fun ReadyToFreeView(
             verticalArrangement = Arrangement.spacedBy(16.dp),
             modifier = Modifier.fillMaxSize()
         ) {
+            // Background Verification Indicator Banner
+            if (uiState.isScanning) {
+                item {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = BrandBlue.copy(alpha = 0.10f),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, BrandBlue.copy(alpha = 0.25f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = BrandBlue
+                            )
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Text(
+                                text = if (uiState.verifyingCount > 0) {
+                                    "Checking remaining files in background (${uiState.verifyingCount} checked)..."
+                                } else {
+                                    "Checking remaining files in background..."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Medium,
+                                color = BrandBlue
+                            )
+                        }
+                    }
+                }
+            }
+
             // Hero Card
             item {
                 Card(

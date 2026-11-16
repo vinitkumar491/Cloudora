@@ -14,9 +14,11 @@ import androidx.lifecycle.viewModelScope
 import com.cloudora.core.di.AppContainer
 import com.cloudora.domain.model.CleanupEligibility
 import com.cloudora.domain.model.MediaItem
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 enum class CleanupStep {
@@ -46,7 +48,9 @@ data class CleanupUiState(
     val report: CleanupReportData = CleanupReportData(),
     val isScanning: Boolean = false,
     val deletionProgress: Float = 0f,
-    val pendingDeleteIntentSender: IntentSender? = null
+    val pendingDeleteIntentSender: IntentSender? = null,
+    val verifyingCount: Int = 0,
+    val totalToVerify: Int = 0
 ) {
     val itemsToClean: List<MediaItem>
         get() = when (selectedMode) {
@@ -80,23 +84,70 @@ class CleanupViewModel(
     private var pendingItemsToDelete: List<MediaItem> = emptyList()
 
     init {
+        // Step 1: Immediately load verified items from database so screen shows them instantly
+        viewModelScope.launch(Dispatchers.IO) {
+            val initial = container.mediaRepository.getEligibleForCleanup()
+            if (initial.eligibleFilesCount > 0) {
+                _uiState.update { current ->
+                    current.copy(
+                        eligibility = initial,
+                        currentStep = CleanupStep.READY_TO_FREE
+                    )
+                }
+            }
+        }
+
+        // Step 2: Reactively observe verified cleanup eligibility from DB as background verification progresses
+        viewModelScope.launch {
+            container.mediaRepository.getEligibleForCleanupFlow().collect { eligibility ->
+                _uiState.update { current ->
+                    current.copy(
+                        eligibility = eligibility,
+                        currentStep = if (current.currentStep == CleanupStep.SCANNING && eligibility.eligibleFilesCount > 0) {
+                            CleanupStep.READY_TO_FREE
+                        } else current.currentStep
+                    )
+                }
+            }
+        }
+
+        // Step 3: Run scan and batch verification on IO dispatcher
         runScanAndVerification()
     }
 
     fun runScanAndVerification() {
-        viewModelScope.launch {
-            _uiState.value = _uiState.value.copy(
-                isScanning = true,
-                currentStep = CleanupStep.SCANNING
-            )
+        viewModelScope.launch(Dispatchers.IO) {
+            val alreadyVerified = container.mediaRepository.getEligibleForCleanup()
+            _uiState.update { current ->
+                current.copy(
+                    isScanning = true,
+                    // If verified items exist, show READY_TO_FREE immediately (no blocking full-screen spinner!)
+                    currentStep = if (alreadyVerified.eligibleFilesCount > 0) CleanupStep.READY_TO_FREE else CleanupStep.SCANNING,
+                    eligibility = if (alreadyVerified.eligibleFilesCount > 0) alreadyVerified else current.eligibility
+                )
+            }
 
-            val eligibility = container.scanAndIdentifyCleanupUseCase()
+            try {
+                container.scanAndIdentifyCleanupUseCase { verifiedSoFar, totalToVerify ->
+                    _uiState.update { current ->
+                        current.copy(
+                            verifyingCount = verifiedSoFar,
+                            totalToVerify = totalToVerify
+                        )
+                    }
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "Background verification error: ${e.message}", e)
+            }
 
-            _uiState.value = _uiState.value.copy(
-                isScanning = false,
-                currentStep = CleanupStep.READY_TO_FREE,
-                eligibility = eligibility
-            )
+            val finalEligibility = container.mediaRepository.getEligibleForCleanup()
+            _uiState.update { current ->
+                current.copy(
+                    isScanning = false,
+                    currentStep = CleanupStep.READY_TO_FREE,
+                    eligibility = finalEligibility
+                )
+            }
         }
     }
 

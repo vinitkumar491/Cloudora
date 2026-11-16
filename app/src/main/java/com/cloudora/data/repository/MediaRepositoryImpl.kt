@@ -309,6 +309,25 @@ class MediaRepositoryImpl(
         )
     }
 
+    override suspend fun getUnverifiedBackedUpBatch(limit: Int): List<MediaItem> = withContext(Dispatchers.IO) {
+        val entities = mediaDao.getUnverifiedBackedUpBatch(limit)
+        val accountMap = accountDao.getAllAccounts().associate { it.accountId to it.email }
+        val recordMap = com.cloudora.core.storage.UploadRecordManager.loadLocalRecords(context).records.associateBy { it.fileName }
+        entities.map { mapEntityWithRecords(it, accountMap, recordMap) }
+    }
+
+    override suspend fun getUnverifiedBackedUpCount(): Int = withContext(Dispatchers.IO) {
+        mediaDao.getUnverifiedBackedUpCount()
+    }
+
+    override suspend fun updateVerificationResult(
+        mediaId: String,
+        status: com.cloudora.domain.model.VerificationStatus,
+        checksum: String?
+    ) = withContext(Dispatchers.IO) {
+        mediaDao.updateVerificationResult(mediaId, status.name, checksum)
+    }
+
     override suspend fun markLocalDeleted(mediaIds: List<String>) = withContext(Dispatchers.IO) {
         mediaDao.markMultipleLocalDeleted(mediaIds)
     }

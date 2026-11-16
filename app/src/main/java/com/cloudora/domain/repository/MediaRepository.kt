@@ -14,6 +14,9 @@ interface MediaRepository {
     suspend fun scanDeviceCameraMedia(): List<MediaItem>
     fun getEligibleForCleanupFlow(): Flow<CleanupEligibility>
     suspend fun getEligibleForCleanup(): CleanupEligibility
+    suspend fun getUnverifiedBackedUpBatch(limit: Int = 100): List<MediaItem>
+    suspend fun getUnverifiedBackedUpCount(): Int
+    suspend fun updateVerificationResult(mediaId: String, status: com.cloudora.domain.model.VerificationStatus, checksum: String? = null)
     suspend fun markLocalDeleted(mediaIds: List<String>)
     suspend fun updateMedia(item: MediaItem)
     suspend fun insertMedia(items: List<MediaItem>)
